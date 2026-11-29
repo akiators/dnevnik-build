@@ -1,203 +1,111 @@
 import Foundation
-import Security
 
 /// Ошибки сокета.
 enum XMPPSocketError: LocalizedError {
-    case dnsFailed
-    case connectFailed(errnoValue: Int32)
-    case tlsHandshakeFailed(OSStatus)
     case notConnected
     case closed
+    case tlsHandshakeFailed(String)
 
     var errorDescription: String? {
         switch self {
-        case .dnsFailed: return "Не удалось разрешить адрес XMPP-сервера"
-        case let .connectFailed(code): return "Не удалось подключиться к XMPP-серверу (errno \(code))"
-        case let .tlsHandshakeFailed(status): return "TLS-рукопожатие XMPP не удалось (OSStatus \(status))"
         case .notConnected: return "Соединение с XMPP не установлено"
         case .closed: return "Соединение закрыто"
+        case let .tlsHandshakeFailed(reason): return "TLS-рукопожатие XMPP не удалось: \(reason)"
         }
     }
 }
 
-/// TCP-сокет с ручным STARTTLS-апгрейдом через Security.framework.
-/// Network.framework не умеет повышать TLS в установленном соединении,
-/// а сервер Дневника (VERIFIED: xmpp.dnevnik.ru:5222) отвечает только
-/// plaintext + STARTTLS. Сертификат валидируется по цепочке и имени хоста
-/// (политика SSLContext по умолчанию, SSLSetPeerDomainName).
+/// TCP-сокет с STARTTLS на URLSessionStreamTask.
+/// Secure Transport (SSLContext) недоступен из Swift, а Network.framework
+/// не умеет повышать TLS в установленном соединении — поэтому системный
+/// `URLSessionStreamTask.startTls()`: апгрейд с валидацией сертификата
+/// по цепочке и имени хоста (политика ATS по умолчанию, отключать нельзя).
+/// Внешний API синхронный (используется блокирующим read-потоком транспорта).
 final class XMPPSocket {
-    private var fd: Int32 = -1
-    private var tlsContext: SSLContext?
-    private var isConnected = false
+    private var session: URLSession?
+    private var task: URLSessionStreamTask?
+    private let ioQueue = DispatchQueue(label: "ru.dnevnikprivate.chat.socket.io")
+    private(set) var isTLS = false
 
-    var isTLS: Bool { tlsContext != nil }
-
-    /// TCP-подключение к host:port.
-    func connect(host: String, port: UInt16) throws {
-        closeSocket()
-
-        var hints = addrinfo()
-        hints.ai_family = AF_UNSPEC
-        hints.ai_socktype = SOCK_STREAM
-
-        var info: UnsafeMutablePointer<addrinfo>?
-        let dnsStatus = getaddrinfo(host, String(port), &hints, &info)
-        guard dnsStatus == 0, let first = info else {
-            throw XMPPSocketError.dnsFailed
+    /// Подключение. URLSessionStreamTask устанавливает TCP лениво при первом I/O.
+    func connect(host: String, port: UInt16) {
+        let config = URLSessionConfiguration.ephemeral
+        let session = URLSession(configuration: config)
+        self.session = session
+        if #available(iOS 17.0, *) {
+            task = session.streamTask(with: NWEndpoint.hostPort(host: host, port: UInt16(port)))
+        } else {
+            // Устаревший вариант для iOS 16 (единственный в этой версии API).
+            task = session.streamTask(withHostName: host, port: Int(port))
         }
-        defer { freeaddrinfo(info) }
-
-        var lastErrno: Int32 = 0
-        var cursor: UnsafeMutablePointer<addrinfo>? = first
-        while let ai = cursor {
-            let socketFd = socket(ai.pointee.ai_family, ai.pointee.ai_socktype, ai.pointee.ai_protocol)
-            if socketFd >= 0 {
-                let connectResult = connect(socketFd, ai.pointee.ai_addr, ai.pointee.ai_addrlen)
-                if connectResult == 0 {
-                    fd = socketFd
-                    isConnected = true
-                    return
-                }
-                lastErrno = errno
-                close(socketFd)
-            }
-            cursor = ai.pointee.ai_next
-        }
-        throw XMPPSocketError.connectFailed(errnoValue: lastErrno)
+        task?.resume()
     }
 
-    /// STARTTLS: рукопожатие поверх установленного TCP с проверкой сертификата.
-    func startTLS(hostname: String) throws {
-        guard isConnected, fd >= 0 else { throw XMPPSocketError.notConnected }
-
-        guard let context = SSLCreateContext(nil, kSSLClientSide, kSSLStreamType) else {
-            throw XMPPSocketError.tlsHandshakeFailed(errSSLInternal)
-        }
-        // Политика по умолчанию: проверка цепочки + совпадение имени хоста.
-        SSLSetSessionOption(context, kSSLSessionOptionBreakOnServerAuth, 0)
-        let status = SSLSetPeerDomainName(context, hostname, hostname.utf8.count)
-        guard status == errSecSuccess else {
-            throw XMPPSocketError.tlsHandshakeFailed(status)
-        }
-        SSLSetIOFuncs(context, xmppSocketRead, xmppSocketWrite)
-        var fdRef = fd
-        let setConnStatus = SSLSetConnection(context, &fdRef)
-        guard setConnStatus == errSecSuccess else {
-            throw XMPPSocketError.tlsHandshakeFailed(setConnStatus)
-        }
-        let handshakeStatus = SSLHandshake(context)
-        guard handshakeStatus == errSecSuccess else {
-            SSLContextDispose(context)
-            closeSocket()
-            throw XMPPSocketError.tlsHandshakeFailed(handshakeStatus)
-        }
-        tlsContext = context
+    /// STARTTLS-апгрейд. Валидация сертификата — системная, hostname задаётся
+    /// при создании задачи. Результат рукопожатия проявится на следующем I/O
+    /// (ошибка чтения → реконнект), как и в потоковом API Apple.
+    func startTLS() {
+        task?.startTls()
+        isTLS = true
     }
 
-    /// Чтение до `maxBytes` (учитывает TLS-состояние).
+    /// Блокирующее чтение (вызывается из read-потока транспорта).
     func read(maxBytes: Int = 16_384) throws -> Data {
-        guard isConnected else { throw XMPPSocketError.notConnected }
+        guard let task else { throw XMPPSocketError.notConnected }
 
-        if let context = tlsContext {
-            var buffer = [UInt8](repeating: 0, count: maxBytes)
-            var processed = 0
-            let status = SSLRead(context, &buffer, maxBytes, &processed)
-            if status == errSSLClosedGraceful && processed == 0 {
-                throw XMPPSocketError.closed
+        let semaphore = DispatchSemaphore(value: 0)
+        var result: Result<Data, Error>?
+
+        ioQueue.async {
+            task.readData(ofMinTimeout: 0, maxTimeout: 60) { data, error in
+                if let data, !data.isEmpty {
+                    result = .success(data.prefix(maxBytes))
+                } else if let error {
+                    result = .failure(error)
+                } else {
+                    result = .failure(XMPPSocketError.closed)
+                }
+                semaphore.signal()
             }
-            guard status == errSecSuccess, processed > 0 else {
-                throw XMPPSocketError.closed
-            }
-            return Data(buffer[0..<processed])
         }
+        semaphore.wait()
 
-        var buffer = [UInt8](repeating: 0, count: maxBytes)
-        let n = recv(fd, &buffer, maxBytes, 0)
-        guard n > 0 else { throw XMPPSocketError.closed }
-        return Data(buffer[0..<n])
+        switch result {
+        case let .success(data): return data
+        case let .failure(error): throw error
+        case .none: throw XMPPSocketError.closed
+        }
     }
 
+    /// Блокирующая запись (вызывается из serial-очереди транспорта).
     func write(_ data: Data) throws {
-        guard isConnected else { throw XMPPSocketError.notConnected }
+        guard let task else { throw XMPPSocketError.notConnected }
 
-        if let context = tlsContext {
-            var buffer = [UInt8](data)
-            try buffer.withUnsafeMutableBufferPointer { bp in
-                var offset = 0
-                while offset < bp.count {
-                    var processed = 0
-                    let status = SSLWrite(context, bp.baseAddress! + offset, bp.count - offset, &processed)
-                    guard status == errSecSuccess else { throw XMPPSocketError.closed }
-                    guard processed > 0 else { throw XMPPSocketError.closed }
-                    offset += processed
-                }
+        let semaphore = DispatchSemaphore(value: 0)
+        var errorResult: Error?
+
+        ioQueue.async {
+            task.write(data, timeout: 30) { error in
+                errorResult = error
+                semaphore.signal()
             }
-            return
         }
+        semaphore.wait()
 
-        let sent = data.withUnsafeBytes { raw in
-            send(fd, raw.baseAddress, raw.count, 0)
+        if let errorResult {
+            throw errorResult
         }
-        guard sent == data.count else { throw XMPPSocketError.closed }
     }
 
     func closeSocket() {
-        if fd >= 0 {
-            close(fd)
-            fd = -1
-        }
-        if let context = tlsContext {
-            SSLContextDispose(context)
-            tlsContext = nil
-        }
-        isConnected = false
+        task?.cancel()
+        task = nil
+        session?.invalidateAndCancel()
+        session = nil
+        isTLS = false
     }
 
     deinit {
         closeSocket()
     }
-}
-
-/// IO-колбэки SSLContext (C-функции, работают с дескриптором сокета).
-private func xmppSocketRead(_ connection: SSLConnectionRef, _ data: UnsafeMutableRawPointer?, _ dataLength: UnsafeMutablePointer<Int>) -> OSStatus {
-    let fd = connection.assumingMemoryBound(to: Int32.self).pointee
-    guard let buffer = data?.assumingMemoryBound(to: UInt8.self) else {
-        return errSSLInternal
-    }
-    let wanted = dataLength.pointee
-    var total = 0
-    while total < wanted {
-        let n = recv(fd, buffer + total, wanted - total, 0)
-        if n > 0 {
-            total += n
-        } else if n == 0 {
-            break
-        } else {
-            if errno == EINTR { continue }
-            return errSSLClosedAbort
-        }
-    }
-    dataLength.pointee = total
-    return total == wanted ? noErr : errSSLClosedGraceful
-}
-
-private func xmppSocketWrite(_ connection: SSLConnectionRef, _ data: UnsafeRawPointer?, _ dataLength: UnsafeMutablePointer<Int>) -> OSStatus {
-    let fd = connection.assumingMemoryBound(to: Int32.self).pointee
-    guard let buffer = data?.assumingMemoryBound(to: UInt8.self) else {
-        return errSSLInternal
-    }
-    let wanted = dataLength.pointee
-    var total = 0
-    while total < wanted {
-        let n = send(fd, buffer + total, wanted - total, 0)
-        if n > 0 {
-            total += n
-        } else if n < 0 && errno == EINTR {
-            continue
-        } else {
-            return errSSLClosedAbort
-        }
-    }
-    dataLength.pointee = total
-    return noErr
 }
