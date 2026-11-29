@@ -21,7 +21,7 @@ on:
 
 jobs:
   unit:
-    runs-on: macos-15
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
 
@@ -57,7 +57,12 @@ jobs:
         working-directory: ios
         run: |
           set -o pipefail
-          DEST=$(xcrun simctl list devices available | grep -m1 'iPhone (' | sed -E 's/.*\(([A-F0-9-]{36})\).*/\1/')
+                    DEST=$(xcrun simctl list devices available | grep -m1 -E 'iPhone' | sed -E 's/.*\(([A-F0-9-]{36})\).*//' || true)
+          if [ -z "$DEST" ]; then
+            echo "iPhone-симулятор не найден; доступные устройства:"
+            xcrun simctl list devices available
+            exit 1
+          fi
           echo "destination id=$DEST"
           xcodebuild test \
             -project DnevnikPrivate.xcodeproj \
@@ -97,7 +102,7 @@ jobs:
 
   integration:
     if: github.event_name == 'workflow_dispatch' && inputs.run_integration == true
-    runs-on: macos-15
+    runs-on: macos-26
     environment: test-account
     steps:
       - uses: actions/checkout@v4
@@ -116,7 +121,12 @@ jobs:
           DNEVNIK_TEST_PASSWORD: ${{ secrets.DNEVNIK_TEST_PASSWORD }}
         run: |
           set -o pipefail
-          DEST=$(xcrun simctl list devices available | grep -m1 'iPhone (' | sed -E 's/.*\(([A-F0-9-]{36})\).*/\1/')
+          DEST=$(xcrun simctl list devices available | grep -m1 -E 'iPhone' | sed -E 's/.*\(([A-F0-9-]{36})\).*/\1/' || true)
+          if [ -z "$DEST" ]; then
+            echo "iPhone-симулятор не найден; доступные устройства:"
+            xcrun simctl list devices available
+            exit 1
+          fi
           if [ -z "$DNEVNIK_TEST_LOGIN" ] || [ -z "$DNEVNIK_TEST_PASSWORD" ]; then
             echo "SKIP: секреты test-account не настроены (тесты XCTSkip-нутся сами)"
           fi
@@ -142,7 +152,7 @@ jobs:
     # Задача A: unsigned IPA по запросу. Подписанный IPA — отдельный
     # ios-release.yml после настройки сертификатов и Secrets.
     if: github.event_name == 'workflow_dispatch' && inputs.build_ipa == true
-    runs-on: macos-15
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
 
