@@ -2,106 +2,123 @@ import Foundation
 
 /// Ошибки сокета.
 enum XMPPSocketError: LocalizedError {
+    case dnsFailed
+    case connectFailed(errnoValue: Int32)
     case notConnected
     case closed
-    case tlsHandshakeFailed(String)
+    case tlsHandshakeFailed(OSStatus)
 
     var errorDescription: String? {
         switch self {
+        case .dnsFailed: return "Не удалось разрешить адрес XMPP-сервера"
+        case let .connectFailed(code): return "Не удалось подключиться к XMPP-серверу (errno \(code))"
         case .notConnected: return "Соединение с XMPP не установлено"
         case .closed: return "Соединение закрыто"
-        case let .tlsHandshakeFailed(reason): return "TLS-рукопожатие XMPP не удалось: \(reason)"
+        case let .tlsHandshakeFailed(status): return "TLS-рукопожатие XMPP не удалось (OSStatus \(status))"
         }
     }
 }
 
-/// TCP-сокет с STARTTLS на URLSessionStreamTask.
-/// Secure Transport (SSLContext) недоступен из Swift, а Network.framework
-/// не умеет повышать TLS в установленном соединении — поэтому системный
-/// `URLSessionStreamTask.startTls()`: апгрейд с валидацией сертификата
-/// по цепочке и имени хоста (политика ATS по умолчанию, отключать нельзя).
+/// XMPP-сокет: POSIX TCP + STARTTLS-апгрейд **на том же дескрипторе**
+/// (протокольное требование: TLS-рукопожатие выполняется в существующем
+/// TCP-соединении, новое подключение сервер трактовал бы как plaintext).
+/// TLS — ObjC-шим `XMPPTLSShim` (Secure Transport недоступен из Swift в
+/// новых SDK, но остаётся в ObjC). Валидация сертификата: цепочка + имя
+/// хоста (SSLSetPeerDomainName), отключение не предусмотрено.
 /// Внешний API синхронный (используется блокирующим read-потоком транспорта).
 final class XMPPSocket {
-    private var session: URLSession?
-    private var task: URLSessionStreamTask?
-    private let ioQueue = DispatchQueue(label: "ru.dnevnikprivate.chat.socket.io")
+    private let shim = XMPPTLSShim()
+    private var fd: Int32 = -1
     private(set) var isTLS = false
 
-    /// Подключение. URLSessionStreamTask устанавливает TCP лениво при первом I/O.
-    func connect(host: String, port: UInt16) {
-        let config = URLSessionConfiguration.ephemeral
-        let session = URLSession(configuration: config)
-        self.session = session
-        if #available(iOS 17.0, *) {
-            task = session.streamTask(with: NWEndpoint.hostPort(host: host, port: UInt16(port)))
-        } else {
-            // Устаревший вариант для iOS 16 (единственный в этой версии API).
-            task = session.streamTask(withHostName: host, port: Int(port))
+    /// TCP-подключение к host:port (POSIX; fd сохраняется для STARTTLS).
+    func connect(host: String, port: UInt16) throws {
+        closeSocket()
+
+        var hints = addrinfo()
+        hints.ai_family = AF_UNSPEC
+        hints.ai_socktype = SOCK_STREAM
+
+        var info: UnsafeMutablePointer<addrinfo>?
+        let dnsStatus = getaddrinfo(host, String(port), &hints, &info)
+        guard dnsStatus == 0, let first = info else {
+            throw XMPPSocketError.dnsFailed
         }
-        task?.resume()
+        defer { freeaddrinfo(info) }
+
+        var lastErrno: Int32 = 0
+        var cursor: UnsafeMutablePointer<addrinfo>? = first
+        while let ai = cursor {
+            let candidate = socket(ai.pointee.ai_family, ai.pointee.ai_socktype, ai.pointee.ai_protocol)
+            if candidate >= 0 {
+                if connect(candidate, ai.pointee.ai_addr, ai.pointee.ai_addrlen) == 0 {
+                    fd = candidate
+                    return
+                }
+                lastErrno = errno
+                close(candidate)
+            }
+            cursor = ai.pointee.ai_next
+        }
+        throw XMPPSocketError.connectFailed(errnoValue: lastErrno)
     }
 
-    /// STARTTLS-апгрейд. Валидация сертификата — системная, hostname задаётся
-    /// при создании задачи. Результат рукопожатия проявится на следующем I/O
-    /// (ошибка чтения → реконнект), как и в потоковом API Apple.
-    func startTLS() {
-        task?.startTls()
+    /// STARTTLS: рукопожатие на **том же** fd (протокольная семантика).
+    /// Хост для проверки сертификата — домен JID (виртуальный хост сервера).
+    func startTLS(hostname: String) throws {
+        guard fd >= 0 else { throw XMPPSocketError.notConnected }
+
+        let status = shim.handshake(onSocket: fd, peerName: hostname)
+        guard status == errSecSuccess else {
+            closeSocket()
+            throw XMPPSocketError.tlsHandshakeFailed(status)
+        }
         isTLS = true
     }
 
     /// Блокирующее чтение (вызывается из read-потока транспорта).
     func read(maxBytes: Int = 16_384) throws -> Data {
-        guard let task else { throw XMPPSocketError.notConnected }
+        guard fd >= 0 else { throw XMPPSocketError.notConnected }
 
-        let semaphore = DispatchSemaphore(value: 0)
-        var result: Result<Data, Error>?
-
-        ioQueue.async {
-            task.readData(ofMinTimeout: 0, maxTimeout: 60) { data, error in
-                if let data, !data.isEmpty {
-                    result = .success(data.prefix(maxBytes))
-                } else if let error {
-                    result = .failure(error)
-                } else {
-                    result = .failure(XMPPSocketError.closed)
-                }
-                semaphore.signal()
-            }
+        if isTLS {
+            var buffer = [UInt8](repeating: 0, count: maxBytes)
+            var length: Int32 = Int32(maxBytes)
+            let status = shim.read(&buffer, length: &length)
+            guard status == errSecSuccess, length > 0 else { throw XMPPSocketError.closed }
+            return Data(buffer[0..<Int(length)])
         }
-        semaphore.wait()
 
-        switch result {
-        case let .success(data): return data
-        case let .failure(error): throw error
-        case .none: throw XMPPSocketError.closed
-        }
+        var buffer = [UInt8](repeating: 0, count: maxBytes)
+        let n = recv(fd, &buffer, maxBytes, 0)
+        guard n > 0 else { throw XMPPSocketError.closed }
+        return Data(buffer[0..<n])
     }
 
-    /// Блокирующая запись (вызывается из serial-очереди транспорта).
+    /// Блокирующая запись.
     func write(_ data: Data) throws {
-        guard let task else { throw XMPPSocketError.notConnected }
+        guard fd >= 0 else { throw XMPPSocketError.notConnected }
 
-        let semaphore = DispatchSemaphore(value: 0)
-        var errorResult: Error?
-
-        ioQueue.async {
-            task.write(data, timeout: 30) { error in
-                errorResult = error
-                semaphore.signal()
+        if isTLS {
+            let status = data.withUnsafeBytes { raw -> OSStatus in
+                guard let base = raw.baseAddress else { return errSSLInternal }
+                return shim.write(base, length: Int32(data.count))
             }
+            guard status == errSecSuccess else { throw XMPPSocketError.closed }
+            return
         }
-        semaphore.wait()
 
-        if let errorResult {
-            throw errorResult
+        let sent = data.withUnsafeBytes { raw in
+            send(fd, raw.baseAddress, raw.count, 0)
         }
+        guard sent == data.count else { throw XMPPSocketError.closed }
     }
 
     func closeSocket() {
-        task?.cancel()
-        task = nil
-        session?.invalidateAndCancel()
-        session = nil
+        if fd >= 0 {
+            close(fd)
+            fd = -1
+        }
+        shim.dispose()
         isTLS = false
     }
 
