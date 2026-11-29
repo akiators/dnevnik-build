@@ -107,7 +107,7 @@ final class ChatTransportService {
             guard let self, !self.isStopped else { return }
             self.teardown(keepEvents: true)
             do {
-                self.socket.connect(host: session.host, port: session.port)
+                try self.socket.connect(host: session.host, port: session.port)
                 self.state = .tcpConnected
                 // Шаг 2: stream в plaintext — сервер предложит STARTTLS в features.
                 self.sendStreamHeader(domain: session.domain)
@@ -221,7 +221,7 @@ final class ChatTransportService {
         guard let session else { return }
         if stanza.contains("<proceed") {
             do {
-                socket.startTLS()
+                try socket.startTLS(hostname: session.domain)
                 state = .tlsEstablished
                 sendStreamHeader(domain: session.domain)
             } catch {
