@@ -25,16 +25,16 @@ struct ThemedCardModifier: ViewModifier {
                 content
                     .glassEffect(.regular, in: .rect(cornerRadius: 22, style: .continuous))
             } else {
-                fallbackGlass(appearance)
+                fallbackGlass(content, appearance)
             }
             #else
-            fallbackGlass(appearance)
+            fallbackGlass(content, appearance)
             #endif
         }
     }
 
     /// Fallback iOS 16–25: системный материал выбранной интенсивности.
-    private func fallbackGlass(_ appearance: AppearanceSettings) -> some View {
+    private func fallbackGlass(_ content: Content, _ appearance: AppearanceSettings) -> some View {
         content
             .background(SystemMaterialBackdrop(style: appearance.blurIntensity.systemBlurStyle))
             .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
@@ -42,7 +42,6 @@ struct ThemedCardModifier: ViewModifier {
                 RoundedRectangle(cornerRadius: 22, style: .continuous)
                     .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.8)
             )
-    }
     }
 
     /// Material 3: тональная поверхность, окрашенная акцентом (tonal surface из M3-спеков).
@@ -72,26 +71,6 @@ struct VisualEffectBlur: UIViewRepresentable {
 
     func updateUIView(_ view: UIVisualEffectView, context: Context) {
         view.effect = effect
-    }
-}
-
-/// Стеклянный фон iOS 26 Liquid Glass.
-struct AnyGlassBackdrop: View {
-    var body: some View {
-        if #available(iOS 26.0, *) {
-            GlassBackdrop()
-        } else {
-            // Компилятор ветки недостижим (iOS 26 check), но SwiftUI требует Body-тип.
-            Color.clear
-        }
-    }
-}
-
-@available(iOS 26.0, *)
-private struct GlassBackdrop: View {
-    var body: some View {
-        glassEffect()
-            .overlay(Color.primary.opacity(0.02))
     }
 }
 
