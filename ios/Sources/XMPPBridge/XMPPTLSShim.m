@@ -75,7 +75,7 @@ static OSStatus ShimWrite(SSLConnectionRef connection, const void *data, size_t 
 }
 
 - (OSStatus)read:(void *)buffer length:(int *)outLen {
-    if (!_context) return errSSLNotInitialized;
+    if (!_context) return errSecNotInitialized;
     size_t processed = 0;
     OSStatus status = SSLRead(_context, buffer, (size_t)*outLen, &processed);
     *outLen = (int)processed;
@@ -83,7 +83,7 @@ static OSStatus ShimWrite(SSLConnectionRef connection, const void *data, size_t 
 }
 
 - (OSStatus)write:(const void *)buffer length:(int)length {
-    if (!_context) return errSSLNotInitialized;
+    if (!_context) return errSecNotInitialized;
     size_t processed = 0;
     return SSLWrite(_context, buffer, (size_t)length, &processed);
 }
