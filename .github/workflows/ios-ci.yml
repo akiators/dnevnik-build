@@ -57,7 +57,7 @@ jobs:
         working-directory: ios
         run: |
           set -o pipefail
-                    DEST=$(xcrun simctl list devices available | grep -m1 -E 'iPhone' | sed -E 's/.*\(([A-F0-9-]{36})\).*//' || true)
+          DEST=$(xcrun simctl list devices available | grep -m1 -E "iPhone" | sed -E "s/.*\(([A-F0-9-]{36})\).*/\1/" || true)
           if [ -z "$DEST" ]; then
             echo "iPhone-симулятор не найден; доступные устройства:"
             xcrun simctl list devices available
@@ -83,7 +83,7 @@ jobs:
             -project DnevnikPrivate.xcodeproj \
             -scheme DnevnikPrivate \
             -configuration Release \
-            -destination 'generic/platform=iOS Simulator' \
+            -destination "generic/platform=iOS Simulator" \
             CODE_SIGNING_ALLOWED=NO \
             | tee build-release.log
 
@@ -121,7 +121,7 @@ jobs:
           DNEVNIK_TEST_PASSWORD: ${{ secrets.DNEVNIK_TEST_PASSWORD }}
         run: |
           set -o pipefail
-          DEST=$(xcrun simctl list devices available | grep -m1 -E 'iPhone' | sed -E 's/.*\(([A-F0-9-]{36})\).*/\1/' || true)
+          DEST=$(xcrun simctl list devices available | grep -m1 -E "iPhone" | sed -E "s/.*\(([A-F0-9-]{36})\).*/\1/" || true)
           if [ -z "$DEST" ]; then
             echo "iPhone-симулятор не найден; доступные устройства:"
             xcrun simctl list devices available
