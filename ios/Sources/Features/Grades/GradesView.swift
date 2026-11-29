@@ -9,7 +9,7 @@ struct GradesView: View {
     @State private var subjectAggregates: [SubjectAggregate] = []
 
     /// Свод по предметам из DiaryService.subjectMarks (важные отметки).
-    struct SubjectAggregate: Identifiable {
+    struct SubjectAggregate: Identifiable, Equatable {
         let name: String
         let marks: [String]
         let average: Double
