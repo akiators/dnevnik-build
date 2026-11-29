@@ -38,20 +38,21 @@ final class KeychainStoreTests: XCTestCase {
 final class AppearanceSettingsTests: XCTestCase {
 
     func testThemePersistence() {
-        let defaults = UserDefaults.standard
-        defaults.set(ThemeStyle.material3.rawValue, forKey: "appearance.themeStyle")
-        defaults.set(ColorSchemeMode.dark.rawValue, forKey: "appearance.colorScheme")
-        defaults.set(AccentColorOption.teal.rawValue, forKey: "appearance.accent")
-
+        // Проверяем механизм сохранения: изменение свойства должно писать в UserDefaults.
         let settings = AppearanceSettings.shared
-        XCTAssertEqual(settings.themeStyle, .material3)
-        XCTAssertEqual(settings.colorSchemeMode, .dark)
-        XCTAssertEqual(settings.accent, .teal)
+        let defaults = UserDefaults.standard
 
-        // Возврат к дефолту, чтобы не влиять на UI-тесты.
-        defaults.set(ThemeStyle.standard.rawValue, forKey: "appearance.themeStyle")
-        defaults.set(ColorSchemeMode.system.rawValue, forKey: "appearance.colorScheme")
-        defaults.set(AccentColorOption.dnevnikGreen.rawValue, forKey: "appearance.accent")
+        settings.themeStyle = .material3
+        XCTAssertEqual(defaults.string(forKey: "appearance.themeStyle"), "material3")
+        settings.colorSchemeMode = .dark
+        XCTAssertEqual(defaults.string(forKey: "appearance.colorScheme"), "dark")
+        settings.accent = .teal
+        XCTAssertEqual(defaults.string(forKey: "appearance.accent"), "teal")
+
+        // Возврат к дефолту, чтобы не влиять на другие проверки.
+        settings.themeStyle = .standard
+        settings.colorSchemeMode = .system
+        settings.accent = .dnevnikGreen
     }
 
     func testAllThemeCasesProvideTitles() {

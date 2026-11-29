@@ -57,7 +57,9 @@ enum DeepLink: Equatable {
         case "login/by-code": return .loginByCode(code: param("code") ?? "")
         case "login/by-one-time-token": return .loginByOneTimeToken(token: param("token") ?? "")
         case "auto-login": return .autoLogin(token: param("token") ?? "")
-        default: return .unhandled(path: path)
+        default:
+            let full = url.host.map { "\($0)\(path)" } ?? path
+            return .unhandled(path: full)
         }
     }
 }
