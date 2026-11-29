@@ -1,6 +1,5 @@
 # XcodeGen-описание проекта Dnevnik Private.
-# Генерация: xcodegen generate (на macOS).
-# Сборка IPA: см. docs/BUILD_REPORT.md и ci/build.yml.
+# Генерация: xcodegen generate (на macOS, см. .github/workflows/ios-ci.yml).
 
 name: DnevnikPrivate
 options:
@@ -59,7 +58,7 @@ targets:
         CFBundleURLTypes:
           - CFBundleTypeRole: Editor
             CFBundleURLSchemes: [dnvdeeplink]
-        # Телеметрия: отсутствует по построению. PrivacyInfo задаётся ресурсом.
+        # Телеметрия: отсутствует по построению.
     entitlements:
       path: Support/DnevnikPrivate.entitlements
       properties:
@@ -79,45 +78,6 @@ targets:
         embed: true
       - target: DnevnikWidgetExtension
         embed: true
-
-  DnevnikPrivateTests:
-    type: bundle.unit-test
-    platform: iOS
-    sources:
-      - path: Tests/DnevnikPrivateTests
-    dependencies:
-      - target: DnevnikPrivate
-
-  DnevnikIntegrationTests:
-    type: bundle.unit-test
-    platform: iOS
-    sources:
-      - path: Tests/DnevnikIntegrationTests
-    dependencies:
-      - target: DnevnikPrivate
-
-schemes:
-  DnevnikPrivate:
-    build:
-      targets:
-        DnevnikPrivate: all
-        DnevnikRichNotificationService: all
-        DnevnikWidgetExtension: all
-    run:
-      config: Release
-    test:
-      config: Debug
-      targets:
-        - DnevnikPrivateTests
-
-  DnevnikIntegration:
-    build:
-      targets:
-        DnevnikPrivate: all
-    test:
-      config: Debug
-      targets:
-        - DnevnikIntegrationTests
 
   DnevnikRichNotificationService:
     type: app-extension
@@ -162,3 +122,42 @@ schemes:
       properties:
         com.apple.security.application-groups:
           - group.ru.dnevnikprivate.widgets
+
+  DnevnikPrivateTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: Tests/DnevnikPrivateTests
+    dependencies:
+      - target: DnevnikPrivate
+
+  DnevnikIntegrationTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: Tests/DnevnikIntegrationTests
+    dependencies:
+      - target: DnevnikPrivate
+
+schemes:
+  DnevnikPrivate:
+    build:
+      targets:
+        DnevnikPrivate: all
+        DnevnikRichNotificationService: all
+        DnevnikWidgetExtension: all
+    run:
+      config: Release
+    test:
+      config: Debug
+      targets:
+        - DnevnikPrivateTests
+
+  DnevnikIntegration:
+    build:
+      targets:
+        DnevnikPrivate: all
+    test:
+      config: Debug
+      targets:
+        - DnevnikIntegrationTests
