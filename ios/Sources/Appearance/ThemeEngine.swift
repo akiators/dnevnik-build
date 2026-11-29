@@ -84,10 +84,10 @@ extension View {
             .toolbarBackground(toolbarMaterial(for: appearance), for: .tabBar)
     }
 
-    private func toolbarMaterial(for appearance: AppearanceSettings) -> Material? {
+    private func toolbarMaterial(for appearance: AppearanceSettings) -> Material {
         switch appearance.themeStyle {
         case .standard:
-            return nil // системные панели как в оригинале
+            return .bar // системные панели, близко к оригиналу
         case .material3:
             return .regular
         case .liquidGlass:

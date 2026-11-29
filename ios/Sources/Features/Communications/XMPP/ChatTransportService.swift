@@ -296,8 +296,11 @@ final class ChatTransportService {
     }
 
     private func sendRaw(_ string: String) async throws {
+        guard let connection else {
+            throw ChatTransportError.notConnected
+        }
         try await withCheckedThrowingContinuation { continuation in
-            connection?.send(content: Data(string.utf8), completion: .contentProcessed { error in
+            connection.send(content: Data(string.utf8), completion: .contentProcessed { error in
                 if let error {
                     continuation.resume(throwing: error)
                 } else {

@@ -58,14 +58,17 @@ enum ChatEvent {
 enum ChatTransportError: LocalizedError {
     case hostNotConfigured
     case credentialsMissing
+    case notConnected
     case authFailed(String)
 
-    var errorDescription: String? {
+        var errorDescription: String? {
         switch self {
         case .hostNotConfigured:
             return "XMPP-хост не сконфигурирован (см. ChatConfig) — требуется сверка контракта /chat/credentials"
         case .credentialsMissing:
             return "Не получены креды XMPP (/chat/credentials)"
+        case .notConnected:
+            return "XMPP-соединение не установлено"
         case let .authFailed(reason):
             return "XMPP-аутентификация отклонена: \(reason)"
         }
