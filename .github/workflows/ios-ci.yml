@@ -68,7 +68,8 @@ jobs:
             -project DnevnikPrivate.xcodeproj \
             -scheme DnevnikPrivate \
             -destination "id=$DEST" \
-            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_ALLOWED=YES \
+            CODE_SIGN_IDENTITY="-" \
             | tee test-unit.log
 
       - name: Хвост лога unit-тестов (при падении)
@@ -134,7 +135,8 @@ jobs:
             -project DnevnikPrivate.xcodeproj \
             -scheme DnevnikIntegration \
             -destination "id=$DEST" \
-            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_ALLOWED=YES \
+            CODE_SIGN_IDENTITY="-" \
             | tee test-integration.log
 
       - name: Хвост лога интеграции (при падении)
