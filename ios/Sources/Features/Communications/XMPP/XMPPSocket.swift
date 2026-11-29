@@ -51,7 +51,7 @@ final class XMPPSocket {
         while let ai = cursor {
             let candidate = socket(ai.pointee.ai_family, ai.pointee.ai_socktype, ai.pointee.ai_protocol)
             if candidate >= 0 {
-                if connect(candidate, ai.pointee.ai_addr, ai.pointee.ai_addrlen) == 0 {
+                if Darwin.connect(candidate, ai.pointee.ai_addr, ai.pointee.ai_addrlen) == 0 {
                     fd = candidate
                     return
                 }
