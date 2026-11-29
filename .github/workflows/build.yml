@@ -44,8 +44,9 @@ jobs:
 
       - name: Export IPA
         run: |
-          APP=$(find ios/build -name 'DnevnikPrivate.app' -path '*Build/Products/*' | head -1)
-          test -n "$APP" || { echo "ERROR: DnevnikPrivate.app not found"; tail -n 50 ios/build.log; exit 1; }
+          APP=$(find ios/build -name 'DnevnikPrivate.app' | head -1)
+          test -n "$APP" || { echo "ERROR: DnevnikPrivate.app not found"; find ios/build -name '*.app' | head; exit 1; }
+          echo "Found app: $APP"
           mkdir -p Payload
           cp -R "$APP" Payload/
           zip -qry DnevnikPrivate.ipa Payload
