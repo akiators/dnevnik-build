@@ -36,7 +36,7 @@ enum AuthService {
             authorized: false
         )
         let tokens = try decode(data)
-        KeychainStore.shared.set(username, for: SecureKeys.username)
+        try? KeychainStore.shared.set(username, for: SecureKeys.username)
         saveTokens(tokens)
     }
 

@@ -29,7 +29,7 @@ enum WidgetSync {
         let tomorrow = formatter.string(from: Calendar.current.date(byAdding: .day, value: 1, to: Date()) ?? Date())
 
         let lessons = week.actualDays
-            .first { ($0.date?.prefix(10)) == tomorrow }?
+            .first { String($0.date?.prefix(10) ?? "") == tomorrow }?
             .actualLessons
             .map { lesson in
                 Lesson(

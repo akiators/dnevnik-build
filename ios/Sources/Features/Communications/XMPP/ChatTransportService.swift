@@ -98,7 +98,9 @@ final class ChatTransportService {
             self.teardown(keepEvents: true)
             self.isAuthenticated = false
 
-            let parameters = NWParameters(tls: NWProtocolTLS.Options(), tcp: .tcp)
+            let tlsOptions = NWProtocolTLS.Options()
+            let tcpOptions = NWProtocolTCP.Options()
+            let parameters = NWParameters(tls: tlsOptions, tcp: tcpOptions)
             let connection = NWConnection(
                 host: NWEndpoint.Host(session.host),
                 port: NWEndpoint.Port(rawValue: session.port) ?? 5222,
@@ -295,13 +297,13 @@ final class ChatTransportService {
 
     private func sendRaw(_ string: String) async throws {
         try await withCheckedThrowingContinuation { continuation in
-            connection?.send(content: Data(string.utf8)) { error in
+            connection?.send(content: Data(string.utf8), completion: .contentProcessed { error in
                 if let error {
                     continuation.resume(throwing: error)
                 } else {
                     continuation.resume()
                 }
-            }
+            })
         }
     }
 

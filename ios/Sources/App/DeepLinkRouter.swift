@@ -16,7 +16,7 @@ final class DeepLinkRouter: ObservableObject {
         switch DeepLink.parse(url) {
         case .userfeed:
             selectedTab = .important
-        case .diary, .diaryWidgetSmall, .diaryWidgetLarge:
+        case .diary:
             selectedTab = .diary
         case let .lessonDetails(id):
             selectedTab = .diary

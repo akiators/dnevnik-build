@@ -51,10 +51,26 @@ struct DiaryLesson: Codable, Identifiable {
         marks = try c.decodeIfPresent([LessonMark].self, forKey: .marks)
     }
 
-    private enum CodingKeys: String, CodingKey {
+    enum CodingKeys: String, CodingKey {
         case serverId = "serverId"
         case id
         case subjectName, subjectId, startTime, endTime, number, room, teacherName, topic, homework, marks
+    }
+
+    /// Явное кодирование — без опоры на синтез Encodable при кастомном init.
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(serverId, forKey: .serverId)
+        try c.encode(subjectName, forKey: .subjectName)
+        try c.encode(subjectId, forKey: .subjectId)
+        try c.encode(startTime, forKey: .startTime)
+        try c.encode(endTime, forKey: .endTime)
+        try c.encode(number, forKey: .number)
+        try c.encode(room, forKey: .room)
+        try c.encode(teacherName, forKey: .teacherName)
+        try c.encode(topic, forKey: .topic)
+        try c.encode(homework, forKey: .homework)
+        try c.encode(marks, forKey: .marks)
     }
 
     /// Стабильный id для SwiftUI при отсутствии серверного.

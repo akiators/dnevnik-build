@@ -36,7 +36,7 @@ enum DeepLink: Equatable {
 
         switch path.trimmingCharacters(in: CharacterSet(charactersIn: "/")) {
         case "userfeed", "": return .userfeed
-        case "diary": return .diary
+        case "diary", "diaryWidgetSmall", "diaryWidgetLarge": return .diary
         case "lessonDetails": return .lessonDetails(id: param("lessonId") ?? "")
         case "marks": return .marks
         case "marks-list": return .marksList

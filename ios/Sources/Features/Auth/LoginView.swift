@@ -12,13 +12,19 @@ struct LoginView: View {
     @State private var errorMessage: String?
     @State private var showQRScanner = false
     @State private var esiaSession: ASWebAuthenticationSession?
+    @State private var esiaAnchor = AuthPresentationAnchor()
     @State private var esiaRegions: [EsiaRegion] = []
     @State private var selectedRegion: EsiaRegion?
 
     /// Регион ЕСИА (реконструкция полей, опциональны).
-    struct EsiaRegion: Identifiable, Hashable {
+    struct EsiaRegion: Codable, Identifiable, Hashable {
         let identifier: String?
         let name: String?
+
+        enum CodingKeys: String, CodingKey {
+            case identifier = "id"
+            case name
+        }
 
         var id: String { identifier ?? name ?? UUID().uuidString }
         var displayName: String { name ?? identifier ?? "—" }
@@ -231,12 +237,7 @@ struct LoginView: View {
                 }
             }
         }
-        session.presentationContextProvider = { _ in
-            UIApplication.shared.connectedScenes
-                .compactMap { $0 as? UIWindowScene }
-                .flatMap(\.windows)
-                .first { $0.isKeyWindow } ?? UIWindow()
-        }
+        session.presentationContextProvider = esiaAnchor
         esiaSession = session
         session.start()
     }
@@ -250,5 +251,15 @@ struct RecoveryView: View {
             .padding()
             .navigationTitle("Восстановление доступа")
             .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/// Якорь презентации для веб-потока ЕСИА.
+final class AuthPresentationAnchor: NSObject, ASWebAuthenticationPresentationContextProviding {
+    func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
+        UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap(\.windows)
+            .first { $0.isKeyWindow } ?? ASPresentationAnchor()
     }
 }

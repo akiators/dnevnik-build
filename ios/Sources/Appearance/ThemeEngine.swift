@@ -80,14 +80,8 @@ struct VisualEffectBlur: UIViewRepresentable {
 extension View {
     func themedChrome(_ appearance: AppearanceSettings) -> some View {
         self
-            .toolbarBackground(toolbarVisibility, for: .navigationBar)
-            .toolbarBackground(toolbarVisibility, for: .tabBar)
             .toolbarBackground(toolbarMaterial(for: appearance), for: .navigationBar)
             .toolbarBackground(toolbarMaterial(for: appearance), for: .tabBar)
-    }
-
-    private var toolbarVisibility: Visibility {
-        .visible
     }
 
     private func toolbarMaterial(for appearance: AppearanceSettings) -> Material? {
