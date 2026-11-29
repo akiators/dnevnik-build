@@ -129,6 +129,9 @@ targets:
     platform: iOS
     sources:
       - path: Tests/DnevnikPrivateTests
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
     dependencies:
       - target: DnevnikPrivate
 
@@ -137,6 +140,9 @@ targets:
     platform: iOS
     sources:
       - path: Tests/DnevnikIntegrationTests
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
     dependencies:
       - target: DnevnikPrivate
 
