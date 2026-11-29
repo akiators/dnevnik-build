@@ -84,7 +84,15 @@ targets:
     type: bundle.unit-test
     platform: iOS
     sources:
-      - path: Tests
+      - path: Tests/DnevnikPrivateTests
+    dependencies:
+      - target: DnevnikPrivate
+
+  DnevnikIntegrationTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: Tests/DnevnikIntegrationTests
     dependencies:
       - target: DnevnikPrivate
 
@@ -101,6 +109,15 @@ schemes:
       config: Debug
       targets:
         - DnevnikPrivateTests
+
+  DnevnikIntegration:
+    build:
+      targets:
+        DnevnikPrivate: all
+    test:
+      config: Debug
+      targets:
+        - DnevnikIntegrationTests
 
   DnevnikRichNotificationService:
     type: app-extension

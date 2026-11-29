@@ -1,0 +1,181 @@
+# ios-ci: генерация проекта, unit-тесты на симуляторе, Release без подписи.
+# Интеграционные тесты — отдельный job только по workflow_dispatch с
+# run_integration=true и environment test-account (секреты DNEVNIK_TEST_*).
+# Задача B (подписанный IPA) — отдельный workflow после настройки сертификатов.
+name: ios-ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      run_integration:
+        description: "Интеграционные тесты на тестовом аккаунте"
+        type: boolean
+        default: false
+      build_ipa:
+        description: "Собрать unsigned IPA (Задача A)"
+        type: boolean
+        default: false
+
+jobs:
+  unit:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Окружение раннера
+        run: |
+          ls /Applications | grep -i xcode
+          xcodebuild -version
+          xcrun simctl list devices available | grep -i iphone | head -5
+
+      - name: Установка XcodeGen
+        run: brew install xcodegen
+
+      - name: Генерация проекта
+        working-directory: ios
+        run: xcodegen generate
+
+      - name: Список схем (фактические имена)
+        working-directory: ios
+        run: xcodebuild -list -project DnevnikPrivate.xcodeproj
+
+      - name: Проверка Info.plist и entitlements (доказательство конфигурации)
+        working-directory: ios
+        run: |
+          echo "=== App entitlements ==="
+          plutil -p Support/DnevnikPrivate.entitlements
+          echo "=== NSE entitlements ==="
+          plutil -p Support/NotificationService.entitlements
+          echo "=== App Info.plist (ATS / App Group / keychain group) ==="
+          plutil -p Support/Info.plist | grep -E "NSAllowsArbitraryLoads|application-group|DnevnikKeychainAccessGroup|aps-environment" || true
+          plutil -p Support/DnevnikPrivate.entitlements | grep -E "aps-environment|application-group|keychain-access"
+
+      - name: Unit-тесты на симуляторе
+        working-directory: ios
+        run: |
+          set -o pipefail
+          DEST=$(xcrun simctl list devices available | grep -m1 'iPhone (' | sed -E 's/.*\(([A-F0-9-]{36})\).*/\1/')
+          echo "destination id=$DEST"
+          xcodebuild test \
+            -project DnevnikPrivate.xcodeproj \
+            -scheme DnevnikPrivate \
+            -destination "id=$DEST" \
+            CODE_SIGNING_ALLOWED=NO \
+            | tee test-unit.log
+
+      - name: Хвост лога unit-тестов (при падении)
+        if: failure()
+        run: tail -n 120 ios/test-unit.log || true
+
+      - name: Release-сборка без подписи (Задача A, компиляция)
+        working-directory: ios
+        run: |
+          set -o pipefail
+          xcodebuild build \
+            -project DnevnikPrivate.xcodeproj \
+            -scheme DnevnikPrivate \
+            -configuration Release \
+            -destination 'generic/platform=iOS Simulator' \
+            CODE_SIGNING_ALLOWED=NO \
+            | tee build-release.log
+
+      - name: Хвост лога Release (при падении)
+        if: failure()
+        run: tail -n 120 ios/build-release.log || true
+
+      - name: Upload логов CI
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-logs
+          path: |
+            ios/test-unit.log
+            ios/build-release.log
+
+  integration:
+    if: github.event_name == 'workflow_dispatch' && inputs.run_integration == true
+    runs-on: macos-15
+    environment: test-account
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Установка XcodeGen
+        run: brew install xcodegen
+
+      - name: Генерация проекта
+        working-directory: ios
+        run: xcodegen generate
+
+      - name: Интеграционные тесты (живой сервер, секреты из environment)
+        working-directory: ios
+        env:
+          DNEVNIK_TEST_LOGIN: ${{ secrets.DNEVNIK_TEST_LOGIN }}
+          DNEVNIK_TEST_PASSWORD: ${{ secrets.DNEVNIK_TEST_PASSWORD }}
+        run: |
+          set -o pipefail
+          DEST=$(xcrun simctl list devices available | grep -m1 'iPhone (' | sed -E 's/.*\(([A-F0-9-]{36})\).*/\1/')
+          if [ -z "$DNEVNIK_TEST_LOGIN" ] || [ -z "$DNEVNIK_TEST_PASSWORD" ]; then
+            echo "SKIP: секреты test-account не настроены (тесты XCTSkip-нутся сами)"
+          fi
+          xcodebuild test \
+            -project DnevnikPrivate.xcodeproj \
+            -scheme DnevnikIntegration \
+            -destination "id=$DEST" \
+            CODE_SIGNING_ALLOWED=NO \
+            | tee test-integration.log
+
+      - name: Хвост лога интеграции (при падении)
+        if: failure()
+        run: tail -n 120 ios/test-integration.log || true
+
+      - name: Upload логов интеграции
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: integration-logs
+          path: ios/test-integration.log
+
+  ipa:
+    # Задача A: unsigned IPA по запросу. Подписанный IPA — отдельный
+    # ios-release.yml после настройки сертификатов и Secrets.
+    if: github.event_name == 'workflow_dispatch' && inputs.build_ipa == true
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Установка XcodeGen
+        run: brew install xcodegen
+
+      - name: Генерация проекта
+        working-directory: ios
+        run: xcodegen generate
+
+      - name: Archive без подписи
+        working-directory: ios
+        run: |
+          set -o pipefail
+          xcodebuild archive \
+            -project DnevnikPrivate.xcodeproj \
+            -scheme DnevnikPrivate \
+            -configuration Release \
+            -archivePath build/DnevnikPrivate.xcarchive \
+            CODE_SIGNING_ALLOWED=NO \
+            | tee build-archive.log
+
+      - name: Export IPA
+        run: |
+          APP=$(find ios/build -name 'DnevnikPrivate.app' | head -1)
+          test -n "$APP" || { echo "ERROR: app not found"; tail -n 60 ios/build-archive.log; exit 1; }
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          zip -qry DnevnikPrivate.ipa Payload
+          ls -lh DnevnikPrivate.ipa
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: dnevnik-private-ipa
+          path: DnevnikPrivate.ipa
