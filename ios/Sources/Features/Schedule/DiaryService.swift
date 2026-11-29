@@ -109,6 +109,7 @@ enum DiaryService {
         let endString = formatter.string(from: end)
 
         let data = try await APIClient.shared.request(
+            area: .diary,
             path: "diary-native-widget",
             query: [
                 URLQueryItem(name: "startDate", value: startString),
@@ -122,6 +123,7 @@ enum DiaryService {
     /// Отметить ДЗ выполненным: POST `/homeworks/complete`.
     static func completeHomework(id: Int) async throws {
         _ = try await APIClient.shared.request(
+            area: .diary,
             path: "homeworks/complete",
             method: "POST",
             query: [URLQueryItem(name: "homeworkId", value: String(id))]
@@ -131,6 +133,7 @@ enum DiaryService {
     /// Детали предмета: GET `/subject-details`.
     static func subjectDetails(subjectId: Int) async throws -> Data {
         try await APIClient.shared.request(
+            area: .diary,
             path: "subject-details",
             query: [URLQueryItem(name: "subjectId", value: String(subjectId))]
         )
@@ -139,6 +142,7 @@ enum DiaryService {
     /// Детали оценок предмета: GET `/subject-marks-details`.
     static func subjectMarks(subjectId: Int) async throws -> Data {
         try await APIClient.shared.request(
+            area: .diary,
             path: "subject-marks-details",
             query: [URLQueryItem(name: "subjectId", value: String(subjectId))]
         )
@@ -146,6 +150,6 @@ enum DiaryService {
 
     /// «Важные» работы (итоговые/контрольные): GET `/important-marks-details`.
     static func importantMarks() async throws -> Data {
-        try await APIClient.shared.request(path: "important-marks-details")
+        try await APIClient.shared.request(area: .diary, path: "important-marks-details")
     }
 }

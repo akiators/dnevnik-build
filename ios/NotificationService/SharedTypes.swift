@@ -47,5 +47,5 @@ struct KeychainStore {
 }
 
 enum APIClient {
-    static let apiBase = URL(string: "https://api.dnevnik.ru")!
+    static let apiBase = URL(string: "https://api.dnevnik.ru/mobile/v10")!
 }

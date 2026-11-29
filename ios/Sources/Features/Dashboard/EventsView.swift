@@ -79,7 +79,7 @@ struct EventsView: View {
         isLoading = true
         errorMessage = nil
         do {
-            let data = try await APIClient.shared.request(path: "events-carousel-widget")
+            let data = try await APIClient.shared.request(area: .mobile, path: "events-carousel-widget")
             events = Self.parse(data)
         } catch {
             errorMessage = error.localizedDescription

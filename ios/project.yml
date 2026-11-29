@@ -80,6 +80,28 @@ targets:
       - target: DnevnikWidgetExtension
         embed: true
 
+  DnevnikPrivateTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: Tests
+    dependencies:
+      - target: DnevnikPrivate
+
+schemes:
+  DnevnikPrivate:
+    build:
+      targets:
+        DnevnikPrivate: all
+        DnevnikRichNotificationService: all
+        DnevnikWidgetExtension: all
+    run:
+      config: Release
+    test:
+      config: Debug
+      targets:
+        - DnevnikPrivateTests
+
   DnevnikRichNotificationService:
     type: app-extension
     platform: iOS

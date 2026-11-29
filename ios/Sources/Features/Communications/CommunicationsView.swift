@@ -108,7 +108,7 @@ struct CommunicationsView: View {
         isLoading = true
         errorMessage = nil
         do {
-            let data = try await APIClient.shared.request(path: "chat/contactlist")
+            let data = try await APIClient.shared.request(area: .mobile, path: "chat/contactlist")
             contacts = Self.decodeContacts(from: data)
         } catch {
             errorMessage = error.localizedDescription

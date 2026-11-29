@@ -21,6 +21,35 @@ jobs:
         working-directory: ios
         run: xcodegen generate
 
+      - name: Dump entitlements and Info.plist (evidence)
+        working-directory: ios
+        run: |
+          echo "=== App entitlements ==="
+          plutil -p Support/DnevnikPrivate.entitlements
+          echo "=== NSE entitlements ==="
+          plutil -p Support/NotificationService.entitlements
+          echo "=== App Info.plist (ATS, App Groups, keychain) ==="
+          plutil -p Support/Info.plist
+
+      - name: Run unit tests on simulator
+        working-directory: ios
+        run: |
+          set -o pipefail
+          DEST=$(xcrun simctl list devices available | grep -m1 'iPhone (' | sed -E 's/.*\(([A-F0-9-]{36})\).*/\1/')
+          echo "Simulator UDID: $DEST"
+          xcodebuild test \
+            -project DnevnikPrivate.xcodeproj \
+            -scheme DnevnikPrivate \
+            -destination "id=$DEST" \
+            -resultBundlePath build/tests.xcresult \
+            | tee test.log
+        continue-on-error: false
+
+      - name: Show test tail (on failure)
+        if: failure()
+        run: |
+          tail -n 120 ios/test.log || true
+
       - name: Build unsigned
         working-directory: ios
         run: |
@@ -63,4 +92,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: build-log
-          path: ios/build.log
+          path: |
+            ios/build.log
+            ios/test.log

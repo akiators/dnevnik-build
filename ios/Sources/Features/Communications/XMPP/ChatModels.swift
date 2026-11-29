@@ -1,13 +1,14 @@
 import Foundation
 
 /// Конфигурация XMPP-транспорта мессенджера Дневника.
-/// Хост XMPP в бинарнике оригинала отсутствует — оригинал получает JID и,
-/// предположительно, сервер из ответа `/chat/credentials`. Значения вынесены
-/// сюда: уточняются одной правкой после первой mitmproxy-сверки.
+/// Хост VERIFIED живой пробой: `xmpp.dnevnik.ru:5222` — настоящий XMPP-сервер
+/// (отвечает stream-заголовком, `host-unknown` на неверный виртуальный хост,
+/// plaintext + STARTTLS; direct-TLS на 5222 отклоняется WRONG_VERSION_NUMBER).
+/// Виртуальный хост (домен JID) приходит из ответа `/chat/credentials`.
 struct ChatConfig {
-    /// XMPP-хост (реконструкция: обычно jabber-поддомен домена API).
-    var host: String = ""
-    /// Стандартный XMPP-порт с TLS.
+    /// XMPP-хост (VERIFIED живой пробой).
+    var host: String = "xmpp.dnevnik.ru"
+    /// Стандартный XMPP-порт (plaintext, TLS включается через STARTTLS).
     var port: UInt16 = 5222
     /// Интервал XEP-0199 keepalive.
     var pingInterval: TimeInterval = 30
@@ -36,6 +37,8 @@ struct ResolvedChatSession {
     let password: String
     let host: String
     let port: UInt16
+    /// Домен виртуального хоста (часть JID после @) — параметр `to` stream-заголовка.
+    let domain: String
 }
 
 /// Сообщение чата.
@@ -55,22 +58,35 @@ enum ChatEvent {
     case message(ChatMessage)
 }
 
+/// Состояния протокола. `connected` выставляется только после
+/// успешного resource binding (требование корректного XMPP-стейт-машины).
+enum XMPPState: Equatable {
+    case idle
+    case tcpConnected
+    case starttlsRequested
+    case tlsEstablished
+    case saslRequested
+    case saslSuccess
+    case bindRequested
+    case connected
+}
+
 enum ChatTransportError: LocalizedError {
-    case hostNotConfigured
     case credentialsMissing
     case notConnected
     case authFailed(String)
+    case protocolViolation(String)
 
-        var errorDescription: String? {
+    var errorDescription: String? {
         switch self {
-        case .hostNotConfigured:
-            return "XMPP-хост не сконфигурирован (см. ChatConfig) — требуется сверка контракта /chat/credentials"
         case .credentialsMissing:
             return "Не получены креды XMPP (/chat/credentials)"
         case .notConnected:
             return "XMPP-соединение не установлено"
         case let .authFailed(reason):
             return "XMPP-аутентификация отклонена: \(reason)"
+        case let .protocolViolation(step):
+            return "Нарушение протокола XMPP на этапе: \(step)"
         }
     }
 }

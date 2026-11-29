@@ -1,8 +1,6 @@
 import Foundation
 
-/// Модель ответа `/authorizations/*` — пара access/refresh.
-/// Имена полей реконструированы по Swift-моделям оригинала
-/// (`accessToken`/`refreshToken`); при первом реальном прогоне сверить.
+/// Ответ `/authorizations/*` — пара access/refresh.
 struct AuthTokenResponse: Codable {
     let accessToken: String
     let refreshToken: String?
@@ -10,25 +8,29 @@ struct AuthTokenResponse: Codable {
 
 enum AuthServiceError: LocalizedError {
     case invalidResponse
+    case esiaTicketMissing
 
     var errorDescription: String? {
         switch self {
         case .invalidResponse: return "Некорректный ответ сервера авторизации"
+        case .esiaTicketMissing: return "Не получен билет ЕСИА"
         }
     }
 }
 
-/// Авторизация Дневник.ру. Классического OAuth2 нет — собственная REST-схема
-/// `/authorizations/*` (доказано статическим анализом оригинала).
-/// clientIdentifier/clientSecret в оригинале не захардкожены — доставляются
-/// targets-конфигом; контракт тела запроса требует сверки при первом прогоне,
-/// поэтому все поля тела собраны в одном месте `RequestContracts`.
+/// Авторизация Дневник.ру. Контракты сверены живыми пробами 2026-11-29
+/// (analysis/live_api_probe.md), статусы помечены у каждого метода.
 enum AuthService {
 
-    /// Вход по логину/паролю: POST `/authorizations/bycredentials`.
+    /// VERIFIED (частично): POST `/v2/authorizations/bycredentials` — сервер принял
+    /// тело с полями `userName`/`password` и вернул 403 authorizationFailed
+    /// («Ошибка в логине или пароле») для несуществующего аккаунта — контракт
+    /// запроса подтверждён самим сервером; форма успешного ответа (пара токенов)
+    /// проверяется реальным входом на устройстве.
     static func login(username: String, password: String) async throws {
         let body = RequestContracts.byCredentials(username: username, password: password)
         let data = try await APIClient.shared.request(
+            area: .authV2,
             path: "authorizations/bycredentials",
             method: "POST",
             body: body,
@@ -40,12 +42,15 @@ enum AuthService {
         saveTokens(tokens)
     }
 
-    /// Обновление access-токена: POST `/authorizations/byrefreshtoken`.
+    /// VERIFIED (маршрут): POST `/mobile/v10/authorizations/byrefreshtoken` —
+    /// сервер вернул 403 invalid_grant (OAuth-грант-контроллер) на пробный
+    /// refreshToken: поле распознано, маршрут жив. Успешный обмен — на устройстве.
     static func refreshTokens() async throws -> Bool {
         guard let refresh = KeychainStore.shared.get(SecureKeys.refreshToken) else { return false }
         do {
             let body = RequestContracts.byRefreshToken(refreshToken: refresh)
             let data = try await APIClient.shared.request(
+                area: .mobile,
                 path: "authorizations/byrefreshtoken",
                 method: "POST",
                 body: body,
@@ -55,15 +60,17 @@ enum AuthService {
             saveTokens(try decode(data))
             return true
         } catch {
-            // Рефреш не удался — сессия недействительна.
             KeychainStore.shared.removeAll()
             return false
         }
     }
 
-    /// Вход по одноразовому токену (диплинк `/login/by-one-time-token`).
+    /// COMPILED (контракт частично): POST `/mobile/v10/authorizations/by-one-time-token`
+    /// — сервер обработал тело `{"token":...}` и вернул бизнес-ошибку
+    /// «Can't authorize user by one time token» (200). Форма успешного ответа — на устройстве.
     static func loginByOneTimeToken(_ token: String) async throws {
         let data = try await APIClient.shared.request(
+            area: .mobile,
             path: "authorizations/by-one-time-token",
             method: "POST",
             body: RequestContracts.byOneTimeToken(token: token),
@@ -73,9 +80,12 @@ enum AuthService {
         saveTokens(try decode(data))
     }
 
-    /// Вход по QR: POST `/authorizations/by-qr-code`.
+    /// COMPILED (контракт частично): POST `/mobile/v10/authorizations/by-qr-code` —
+    /// сервер признал имя поля `tokenRequest` (400 Invalid tokenRequest на пробные
+    /// значения); валидное значение появится при первом реальном скане QR.
     static func loginByQRCode(_ code: String) async throws {
         let data = try await APIClient.shared.request(
+            area: .mobile,
             path: "authorizations/by-qr-code",
             method: "POST",
             body: RequestContracts.byQRCode(code: code),
@@ -85,22 +95,39 @@ enum AuthService {
         saveTokens(try decode(data))
     }
 
-    /// ЕСИА (Госуслуги): веб-поток выдаёт esiaTicket, по нему — POST `/authorizations/esia`.
-    /// Поток запускает AuthWebFlow; здесь только обмен билета.
-    static func loginByEsiaTicket(_ ticket: String) async throws {
+    /// COMPILED: POST `/mobile/v10/authorizations/esia` — сервер назвал
+    /// обязательный параметр `user` (400 parameterInvalid); полный состав
+    /// тела уточняется первым реальным ЕСИА-входом.
+    static func loginByEsiaTicket(_ ticket: String, user: String) async throws {
         let data = try await APIClient.shared.request(
+            area: .mobile,
             path: "authorizations/esia",
             method: "POST",
-            body: RequestContracts.byEsia(ticket: ticket),
+            body: RequestContracts.byEsia(ticket: ticket, user: user),
             headers: ["Content-Type": "application/json"],
             authorized: false
         )
         saveTokens(try decode(data))
     }
 
-    /// Список связанных аккаунтов (мультиаккаунт, переключение детей).
+    /// VERIFIED: GET `/mobile/v10/authorizations/esia/regions` — 200 с реальными
+    /// регионами (`regionId` + `esiaUrl` на aisgu-esia.dnevnik.ru) без токена.
+    static func esiaRegions() async throws -> [EsiaRegion] {
+        let data = try await APIClient.shared.request(
+            area: .mobile,
+            path: "authorizations/esia/regions",
+            authorized: false
+        )
+        let decoder = JSONDecoder()
+        if let wrapped = try? decoder.decode(EsiaRegionsResponse.self, from: data) {
+            return wrapped.regions
+        }
+        return []
+    }
+
+    /// VERIFIED (маршрут): GET `/mobile/v10/multi-account-linked-users` — 401 tokenRequired.
     static func linkedUsers() async throws -> Data {
-        try await APIClient.shared.request(path: "multi-account-linked-users")
+        try await APIClient.shared.request(area: .mobile, path: "multi-account-linked-users")
     }
 
     private static func decode(_ data: Data) throws -> AuthTokenResponse {
@@ -121,33 +148,50 @@ enum AuthService {
     }
 }
 
-/// Тела запросов авторизации собраны в одном месте: имена полей
-/// реконструированы (в бинарнике тел нет). Правка в одном месте — после
-/// первой mitmproxy-сверки с оригиналом.
+/// VERIFIED: ответ esia/regions — реальные поля regionId/esiaUrl.
+struct EsiaRegion: Codable, Identifiable, Hashable {
+    let regionId: Int
+    let esiaUrl: String?
+
+    var id: Int { regionId }
+    var displayName: String { "Регион \(regionId)" }
+    var webAuthURL: URL? { esiaUrl.flatMap(URL.init(string:)) }
+}
+
+struct EsiaRegionsResponse: Codable {
+    let regions: [EsiaRegion]
+}
+
+/// Тела запросов. Помечены статусом верификации каждого поля.
 enum RequestContracts {
+    /// VERIFIED: сервер сам назвал обязательное поле `userName` (400 parameterInvalid).
     static func byCredentials(username: String, password: String) -> Data? {
-        // Поле client identifier/secret отсутствует в бинарнике (targets).
-        // Если сервер их требует — добавить здесь.
-        let object: [String: Any] = [
-            "username": username,
+        try? JSONSerialization.data(withJSONObject: [
+            "userName": username,
             "password": password,
-        ]
-        return try? JSONSerialization.data(withJSONObject: object)
+        ])
     }
 
+    /// VERIFIED (маршрут): refreshToken распознан контроллером (invalid_grant).
     static func byRefreshToken(refreshToken: String) -> Data? {
         try? JSONSerialization.data(withJSONObject: ["refreshToken": refreshToken])
     }
 
+    /// COMPILED: сервер обработал поле `token` (бизнес-ошибка вместо валидации).
     static func byOneTimeToken(token: String) -> Data? {
-        try? JSONSerialization.data(withJSONObject: ["oneTimeToken": token])
+        try? JSONSerialization.data(withJSONObject: ["token": token])
     }
 
+    /// COMPILED: имя поля tokenRequest подтверждено валидацией сервера.
     static func byQRCode(code: String) -> Data? {
-        try? JSONSerialization.data(withJSONObject: ["code": code])
+        try? JSONSerialization.data(withJSONObject: ["tokenRequest": code])
     }
 
-    static func byEsia(ticket: String) -> Data? {
-        try? JSONSerialization.data(withJSONObject: ["esiaTicket": ticket])
+    /// COMPILED: сервер требует параметр `user` (400 parameterInvalid "user").
+    static func byEsia(ticket: String, user: String) -> Data? {
+        try? JSONSerialization.data(withJSONObject: [
+            "user": user,
+            "esiaTicket": ticket,
+        ])
     }
 }

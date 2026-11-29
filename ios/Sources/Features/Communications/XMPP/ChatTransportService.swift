@@ -1,31 +1,37 @@
 import Foundation
-import Network
 
-/// XMPP-транспорт мессенджера Дневника на Network.framework.
-/// Без сторонних библиотек: SASL PLAIN, открытие stream, bind, XEP-0199 ping,
-/// приём/отправка message-стanza, авто-reconnect с backoff.
+/// XMPP-транспорт мессенджера Дневника — полный протокол поверх XMPPSocket.
 ///
-/// Особенности: корневой `<stream:stream>` никогда не закрывается в буфере —
-/// при разборе он исключается из подсчёта глубины. TLS используется прямой
-/// (implicit); если сервер требует STARTTLS — правка в `connect()`.
+/// Поток протокола (все шаги обязательны, `.connected` только после bind):
+/// 1. TCP к `xmpp.dnevnik.ru:5222` (VERIFIED живой пробой: сервер отвечает
+///    stream-заголовком; direct-TLS на 5222 отклоняется — включается STARTTLS).
+/// 2. Stream-заголовок с `to` = домен JID (из POST `/chat/credentials`).
+/// 3. stream:features → если `<starttls/>` — отправка starttls → `<proceed/>`
+///    → TLS-апгрейд с проверкой сертификата (chain + hostname) → новый stream.
+/// 4. SASL PLAIN → `<success/>` → рестарт потока.
+/// 5. stream:features → resource binding (iq set, xmpp-bind) → результат с
+///    полным JID → presence → **connected**.
+/// 6. Сессия: message, XEP-0199 ping (+ pong на серверный ping),
+///    XEP-0030 disco#info ответ, auto-reconnect backoff 5/15/60.
 ///
-/// Токены, JID, пароль и тексты сообщений не логируются.
+/// Разборstanza устойчив к разрыву XML по TCP-пакетам (буфер + глубина тегов,
+/// корневой stream:stream исключён из подсчёта). JID/пароль/тексты не логируются.
 final class ChatTransportService {
     private let config: ChatConfig
+    private let socket = XMPPSocket()
     private let queue = DispatchQueue(label: "ru.dnevnikprivate.chat.transport")
 
-    private var connection: NWConnection?
     private var session: ResolvedChatSession?
     private var buffer = Data()
     private var pingTimer: DispatchSourceTimer?
     private var reconnectAttempt = 0
     private var isStopped = false
     private var boundJID: String?
-    private var isAuthenticated = false
+    private(set) var state: XMPPState = .idle
 
     private var eventContinuation: AsyncStream<ChatEvent>.Continuation?
 
-    /// Поток событий транспорта (подключение, сообщения, разрывы).
+    /// Поток событий транспорта (`.connected` только после успешного bind).
     var events: AsyncStream<ChatEvent> {
         AsyncStream { continuation in
             self.eventContinuation = continuation
@@ -38,27 +44,30 @@ final class ChatTransportService {
 
     // MARK: - Публичный API
 
-    /// Загружает креды из `/chat/credentials` и устанавливает соединение.
+    /// Загружает креды POST `/chat/credentials` (VERIFIED: GET возвращает 405)
+    /// и запускает полный протокол подключения.
     func start() async throws {
-        let data = try await APIClient.shared.request(path: "chat/credentials")
-        let decoder = JSONDecoder()
-        guard let credentials = try? decoder.decode(XMPPCredentials.self, from: data),
-              let jid = credentials.resolvedJid,
+        let data = try await APIClient.shared.request(
+            area: .mobile,
+            path: "chat/credentials",
+            method: "POST",
+            body: Data("{}".utf8),
+            headers: ["Content-Type": "application/json"]
+        )
+        let credentials = try? JSONDecoder().decode(XMPPCredentials.self, from: data)
+        guard let credentials, let jid = credentials.resolvedJid,
               let password = credentials.password else {
             throw ChatTransportError.credentialsMissing
         }
 
-        // Хост берём из ответа; если его нет — из ChatConfig (первый прогон определит).
         let host = credentials.resolvedHost ?? config.host
-        guard !host.isEmpty else {
-            throw ChatTransportError.hostNotConfigured
-        }
-
+        let domain = jid.split(separator: "@").last.map(String.init) ?? host
         let resolved = ResolvedChatSession(
             jid: jid,
             password: password,
             host: host,
-            port: UInt16(credentials.port ?? Int(config.port))
+            port: UInt16(credentials.port ?? Int(config.port)),
+            domain: domain
         )
         session = resolved
         isStopped = false
@@ -73,12 +82,13 @@ final class ChatTransportService {
         }
     }
 
-    /// Отправка сообщения.
+    /// Отправка сообщения (только в состоянии connected).
     func send(to jid: String, body: String) async throws {
+        guard state == .connected else { throw ChatTransportError.notConnected }
         let outgoingID = UUID().uuidString
-        let stanza = "<message type='chat' id='\(outgoingID)' to='\(Self.escapeXML(jid))'>"
-            + "<body>\(Self.escapeXML(body))</body></message>"
-        try await sendRaw(stanza)
+        let stanza = "<message type='chat' id='\(outgoingID)' to='\(XMPPXML.escape(jid))'>"
+            + "<body>\(XMPPXML.escape(body))</body></message>"
+        try socket.write(Data(stanza.utf8))
 
         eventContinuation?.yield(.message(ChatMessage(
             id: outgoingID,
@@ -90,187 +100,192 @@ final class ChatTransportService {
         )))
     }
 
-    // MARK: - Соединение
+    // MARK: - Протокол
 
     private func connect(_ session: ResolvedChatSession) {
         queue.async { [weak self] in
             guard let self, !self.isStopped else { return }
             self.teardown(keepEvents: true)
-            self.isAuthenticated = false
-
-            let tlsOptions = NWProtocolTLS.Options()
-            let tcpOptions = NWProtocolTCP.Options()
-            let parameters = NWParameters(tls: tlsOptions, tcp: tcpOptions)
-            let connection = NWConnection(
-                host: NWEndpoint.Host(session.host),
-                port: NWEndpoint.Port(rawValue: session.port) ?? 5222,
-                using: parameters
-            )
-            self.connection = connection
-            connection.stateUpdateHandler = { [weak self] state in
-                self?.queue.async {
-                    switch state {
-                    case .ready:
-                        self?.openStream()
-                    case let .failed(error):
-                        self?.scheduleReconnect(error)
-                    default:
-                        break
-                    }
-                }
+            do {
+                try self.socket.connect(host: session.host, port: session.port)
+                self.state = .tcpConnected
+                // Шаг 2: stream в plaintext — сервер предложит STARTTLS в features.
+                self.sendStreamHeader(domain: session.domain)
+                self.startReadLoop()
+            } catch {
+                self.scheduleReconnect(error)
             }
-            connection.start(queue: self.queue)
-            self.receiveLoop()
         }
     }
 
-    private func openStream() {
-        guard let session else { return }
-        let domain = session.jid.split(separator: "@").last.map(String.init) ?? session.host
-        sendRawNoWait("<stream:stream xmlns='jabber:client' "
+    private func sendStreamHeader(domain: String) {
+        let header = "<stream:stream xmlns='jabber:client' "
             + "xmlns:stream='http://etherx.jabber.org/streams' "
-            + "to='\(Self.escapeXML(domain))' version='1.0'>")
-
-        // SASL PLAIN: base64(\0authcid\0password)
-        let plain = "\u{0}\(session.jid)\u{0}\(session.password)"
-        let encoded = Data(plain.utf8).base64EncodedString()
-        sendRawNoWait("<auth xmlns='urn:ietf:params:xml:ns:xmpp-sasl' mechanism='PLAIN'>\(encoded)</auth>")
+            + "to='\(XMPPXML.escape(domain))' version='1.0'>"
+        try? socket.write(Data(header.utf8))
     }
 
-    /// Повторное открытие потока после аутентификации + bind ресурса.
-    private func restartStreamAndBind() {
-        guard let session else { return }
-        let domain = session.jid.split(separator: "@").last.map(String.init) ?? session.host
-        sendRawNoWait("<stream:stream xmlns='jabber:client' "
-            + "xmlns:stream='http://etherx.jabber.org/streams' "
-            + "to='\(Self.escapeXML(domain))' version='1.0'>")
-        sendRawNoWait("<iq type='set' id='bind1'><bind xmlns='urn:ietf:params:xml:ns:xmpp-bind'/></iq>")
-        sendRawNoWait("<presence/>")
-        isAuthenticated = true
-        reconnectAttempt = 0
-        startPing()
-        eventContinuation?.yield(.connected)
-    }
-
-    private func startPing() {
-        let timer = DispatchSource.makeTimerSource(queue: queue)
-        timer.schedule(deadline: .now() + config.pingInterval, repeating: config.pingInterval)
-        timer.setEventHandler { [weak self] in
-            let id = UUID().uuidString
-            self?.sendRawNoWait("<iq type='get' id='\(id)'><ping xmlns='urn:xmpp:ping'/></iq>")
-        }
-        timer.resume()
-        pingTimer = timer
-    }
-
-    private func receiveLoop() {
-        connection?.receive(minimumIncompleteLength: 1, maximumLength: 16_384) { [weak self] data, _, isComplete, error in
+    /// Блокирующее чтение в отдельном потоке; разборstanza — в serial-очереди.
+    private func startReadLoop() {
+        let thread = Thread { [weak self] in
             guard let self else { return }
-            self.queue.async {
-                if let data, !data.isEmpty {
-                    self.buffer.append(data)
-                    self.processBuffer()
-                }
-                if let error {
-                    self.scheduleReconnect(error)
+            while !self.isStopped {
+                do {
+                    let data = try self.socket.read()
+                    self.queue.async {
+                        self.buffer.append(data)
+                        self.processBuffer()
+                    }
+                } catch {
+                    guard !self.isStopped else { return }
+                    self.queue.async {
+                        self.scheduleReconnect(error)
+                    }
                     return
                 }
-                if isComplete {
-                    self.scheduleReconnect(nil)
-                    return
-                }
-                self.receiveLoop()
             }
         }
+        thread.name = "xmpp-read"
+        thread.start()
     }
 
-    // MARK: - Разбор потока
-
-    /// Разделяет буфер на завершённые top-level элементы.
+    /// Разбор буфера на завершённые top-level элементы. Устойчив к разрыву
+    /// XML между TCP-пакетами: буфер копится, обрабатываются только
+    /// полностью закрытыеstanza.
+    /// Разбор буфера: закрытыеstanza через XMPPXML.split (устойчив к разрывам TCP).
     private func processBuffer() {
         guard let chunk = String(data: buffer, encoding: .utf8) else {
             buffer.removeAll()
             return
         }
-
-        var depth = 0
-        var topStart: String.Index?
-        var i = chunk.startIndex
-        var processedUpTo = chunk.startIndex
-
-        while i < chunk.endIndex {
-            if chunk[i] != "<" {
-                i = chunk.index(after: i)
-                continue
-            }
-            guard let tagEnd = tagEndIndex(from: i, in: chunk) else {
-                break // незавершённый тег — ждём данных
-            }
-            let tag = String(chunk[i...tagEnd])
-
-            if tag.hasPrefix("</") {
-                depth -= 1
-                if depth == 0, let start = topStart {
-                    handleStanza(String(chunk[start...tagEnd]))
-                    topStart = nil
-                    processedUpTo = chunk.index(after: tagEnd)
-                }
-            } else if tag.hasPrefix("<stream:stream") || tag.hasPrefix("<stream ") {
-                // Корневой заголовок потока: из глубины исключён (не закрывается).
-            } else if tag.hasPrefix("</stream") {
-                // Закрытие потока — игнорируем.
-            } else if tag.hasPrefix("<!") || tag.hasPrefix("<?") {
-                // Объявления — пропускаем.
-            } else if tag.hasSuffix("/>") {
-                // Self-closing элемент: если на верхнем уровне — это готовая stanza.
-                if depth == 0 {
-                    handleStanza(tag)
-                    processedUpTo = chunk.index(after: tagEnd)
-                }
-            } else {
-                if depth == 0 { topStart = i }
-                depth += 1
-            }
-            i = chunk.index(after: tagEnd)
+        let result = XMPPXML.split(chunk)
+        for stanza in result.stanzas {
+            handleStanza(stanza)
         }
-
-        buffer = Data(String(chunk[processedUpTo...]).utf8)
+        buffer = Data(result.remainder.utf8)
     }
 
-    /// Конец тега с учётом кавычек внутри атрибутов.
-    private func tagEndIndex(from start: String.Index, in chunk: String) -> String.Index? {
-        var i = chunk.index(after: start)
-        var quote: Character?
-        while i < chunk.endIndex {
-            let char = chunk[i]
-            if let openQuote = quote {
-                if char == openQuote { quote = nil }
-            } else if char == "'" || char == "\"" {
-                quote = char
-            } else if char == ">" {
-                return i
-            }
-            i = chunk.index(after: i)
-        }
-        return nil
-    }
+    // MARK: - Стейт-машина протокола
 
     private func handleStanza(_ stanza: String) {
-        // SASL
-        if stanza.contains("urn:ietf:params:xml:ns:xmpp-sasl") {
-            if stanza.contains("<success") {
-                restartStreamAndBind()
-            } else if stanza.contains("<failure") {
-                eventContinuation?.yield(.disconnected(ChatTransportError.authFailed("SASL failure")))
+        switch state {
+        case .tcpConnected, .tlsEstablished:
+            handleFeatures(stanza)
+        case .starttlsRequested:
+            handleStarttlsProceed(stanza)
+        case .saslRequested:
+            handleSaslResult(stanza)
+        case .bindRequested:
+            handleBindResult(stanza)
+        case .connected:
+            handleSessionStanza(stanza)
+        case .idle, .saslSuccess:
+            break
+        }
+    }
+
+    private func handleFeatures(_ stanza: String) {
+        guard stanza.contains("stream:features") else {
+            if stanza.contains("<error") {
+                let reason = XMPPXML.attribute("type", in: stanza) ?? "stream error"
+                scheduleReconnect(ChatTransportError.protocolViolation(reason))
             }
             return
         }
 
-        // Bind-ответ — фиксируем полный JID.
-        if stanza.contains("xmpp-bind"),
-           let jidStart = stanza.range(of: "<jid>"),
-           let jidEnd = stanza.range(of: "</jid>") {
-            boundJID = String(stanza[jidStart.upperBound..<jidEnd.lowerBound])
+        // Шаг 3: STARTTLS.
+        if !socket.isTLS && stanza.contains("starttls") {
+            state = .starttlsRequested
+            write("<starttls xmlns='urn:ietf:params:xml:ns:xmpp-tls'/>")
+            return
+        }
+
+        // Шаг 4: SASL PLAIN.
+        if state != .saslSuccess && stanza.contains("mechanisms") && stanza.contains("PLAIN") {
+            guard let session else { return }
+            let plain = "\u{0}\(session.jid)\u{0}\(session.password)"
+            let encoded = Data(plain.utf8).base64EncodedString()
+            state = .saslRequested
+            write("<auth xmlns='urn:ietf:params:xml:ns:xmpp-sasl' mechanism='PLAIN'>\(encoded)</auth>")
+            return
+        }
+
+        // Шаг 5: bind — features после успешной SASL содержат xmpp-bind.
+        if state == .saslSuccess && stanza.contains("urn:ietf:params:xml:ns:xmpp-bind") {
+            state = .bindRequested
+            write("<iq type='set' id='bind1'><bind xmlns='urn:ietf:params:xml:ns:xmpp-bind'/></iq>")
+        }
+    }
+
+    private func handleStarttlsProceed(_ stanza: String) {
+        guard let session else { return }
+        if stanza.contains("<proceed") {
+            do {
+                try socket.startTLS(hostname: session.domain)
+                state = .tlsEstablished
+                sendStreamHeader(domain: session.domain)
+            } catch {
+                scheduleReconnect(error)
+            }
+        } else if stanza.contains("<failure") {
+            scheduleReconnect(ChatTransportError.protocolViolation("STARTTLS failure"))
+        }
+    }
+
+    private func handleSaslResult(_ stanza: String) {
+        guard let session else { return }
+        if stanza.contains("<success") {
+            state = .saslSuccess
+            sendStreamHeader(domain: session.domain) // рестарт потока после SASL
+        } else if stanza.contains("<failure") {
+            let failure = ChatTransportError.authFailed("SASL failure")
+            eventContinuation?.yield(.disconnected(failure))
+            scheduleReconnect(failure)
+        }
+    }
+
+    private func handleBindResult(_ stanza: String) {
+        guard stanza.hasPrefix("<iq") else {
+            scheduleReconnect(ChatTransportError.protocolViolation("ожидался iq-ответ bind"))
+            return
+        }
+        if stanza.contains("type='result'") || stanza.contains("type=\"result\"") {
+            if let jidStart = stanza.range(of: "<jid>"),
+               let jidEnd = stanza.range(of: "</jid>") {
+                boundJID = String(stanza[jidStart.upperBound..<jidEnd.lowerBound])
+            }
+            write("<presence/>")
+            state = .connected
+            reconnectAttempt = 0
+            startPing()
+            eventContinuation?.yield(.connected)
+        } else if stanza.contains("type='error'") || stanza.contains("type=\"error\"") {
+            scheduleReconnect(ChatTransportError.protocolViolation("bind error"))
+        }
+    }
+
+    /// Подключённая фаза: сообщения, пинг, disco.
+    private func handleSessionStanza(_ stanza: String) {
+        // XEP-0199: серверный ping → pong.
+        if stanza.contains("urn:xmpp:ping"),
+           stanza.contains("type='get'") || stanza.contains("type=\"get\"") {
+            let id = XMPPXML.attribute("id", in: stanza) ?? ""
+            let from = XMPPXML.attribute("from", in: stanza) ?? ""
+            let to = from.isEmpty ? "" : " to='\(XMPPXML.escape(from))'"
+            write("<iq type='result' id='\(id)'\(to)/>")
+            return
+        }
+
+        // XEP-0030: disco#info → ответ клиента.
+        if stanza.contains("disco#info"),
+           stanza.contains("type='get'") || stanza.contains("type=\"get\"") {
+            let id = XMPPXML.attribute("id", in: stanza) ?? ""
+            let from = XMPPXML.attribute("from", in: stanza) ?? ""
+            let to = from.isEmpty ? "" : " to='\(XMPPXML.escape(from))'"
+            write("<iq type='result' id='\(id)'\(to)><query xmlns='http://jabber.org/protocol/disco#info'>"
+                + "<identity category='client' type='phone' name='Dnevnik Private'/>"
+                + "<feature var='http://jabber.org/protocol/disco#info'/></query></iq>")
+            return
         }
 
         // Сообщения.
@@ -278,43 +293,47 @@ final class ChatTransportService {
               let bodyStart = stanza.range(of: "<body>") else { return }
         let bodyEnd = stanza.range(of: "</body>")
         let raw = String(stanza[bodyStart.upperBound..<(bodyEnd?.lowerBound ?? stanza.endIndex)])
-        let body = Self.unescapeXML(raw)
+        let body = XMPPXML.unescape(raw)
+        guard !body.isEmpty else { return }
 
-        let from = Self.attribute("from", in: stanza) ?? ""
-        let to = Self.attribute("to", in: stanza) ?? ""
-        let id = Self.attribute("id", in: stanza) ?? UUID().uuidString
+        let from = XMPPXML.attribute("from", in: stanza) ?? ""
+        let to = XMPPXML.attribute("to", in: stanza) ?? ""
+        let id = XMPPXML.attribute("id", in: stanza) ?? UUID().uuidString
 
         eventContinuation?.yield(.message(ChatMessage(
             id: id, from: from, to: to, body: body, timestamp: Date(), isOutgoing: false
         )))
     }
 
-    // MARK: - Отправка/разрыв
+    // MARK: - Ping / реконнект
 
-    private func sendRawNoWait(_ string: String) {
-        connection?.send(content: Data(string.utf8), completion: .contentProcessed { _ in })
+    private func startPing() {
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now() + config.pingInterval, repeating: config.pingInterval)
+        timer.setEventHandler { [weak self] in
+            let id = UUID().uuidString
+            self?.write("<iq type='get' id='\(id)'><ping xmlns='urn:xmpp:ping'/></iq>")
+        }
+        timer.resume()
+        pingTimer = timer
     }
 
-    private func sendRaw(_ string: String) async throws {
-        guard let connection else {
-            throw ChatTransportError.notConnected
-        }
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            connection.send(content: Data(string.utf8), completion: .contentProcessed { error in
-                if let error {
-                    continuation.resume(throwing: error)
-                } else {
-                    continuation.resume()
-                }
-            })
+    private func write(_ string: String) {
+        do {
+            try socket.write(Data(string.utf8))
+        } catch {
+            queue.async { [weak self] in
+                self?.scheduleReconnect(error)
+            }
         }
     }
 
     private func scheduleReconnect(_ error: Error?) {
         guard !isStopped else { return }
-        if isAuthenticated {
+        if state == .connected {
             eventContinuation?.yield(.disconnected(error))
         }
+        state = .idle
         teardown(keepEvents: true)
 
         let delays = config.reconnectBackoff
@@ -330,8 +349,7 @@ final class ChatTransportService {
     private func teardown(keepEvents: Bool) {
         pingTimer?.cancel()
         pingTimer = nil
-        connection?.cancel()
-        connection = nil
+        socket.closeSocket()
         buffer.removeAll()
         boundJID = nil
         if !keepEvents {
@@ -339,36 +357,4 @@ final class ChatTransportService {
         }
     }
 
-    // MARK: - XML-хелперы
-
-    private static func escapeXML(_ string: String) -> String {
-        string
-            .replacingOccurrences(of: "&", with: "&amp;")
-            .replacingOccurrences(of: "<", with: "&lt;")
-            .replacingOccurrences(of: ">", with: "&gt;")
-            .replacingOccurrences(of: "'", with: "&apos;")
-            .replacingOccurrences(of: "\"", with: "&quot;")
-    }
-
-    private static func unescapeXML(_ string: String) -> String {
-        string
-            .replacingOccurrences(of: "&lt;", with: "<")
-            .replacingOccurrences(of: "&gt;", with: ">")
-            .replacingOccurrences(of: "&quot;", with: "\"")
-            .replacingOccurrences(of: "&apos;", with: "'")
-            .replacingOccurrences(of: "&amp;", with: "&")
-    }
-
-    private static func attribute(_ name: String, in stanza: String) -> String? {
-        for quote in ["'", "\""] {
-            let pattern = "\(name)=\(quote)"
-            if let start = stanza.range(of: pattern) {
-                let afterQuote = stanza.index(start.upperBound, offsetBy: 0)
-                if let end = stanza[afterQuote...].firstIndex(of: Character(quote)) {
-                    return String(stanza[afterQuote..<end])
-                }
-            }
-        }
-        return nil
-    }
 }

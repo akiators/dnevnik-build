@@ -84,7 +84,7 @@ struct RatingView: View {
         isLoading = true
         errorMessage = nil
         do {
-            let data = try await APIClient.shared.request(path: "important-rating")
+            let data = try await APIClient.shared.request(area: .mobile, path: "important-rating")
             entries = Self.parse(data)
             if entries.isEmpty {
                 rawFallback = String(data: data.prefix(400), encoding: .utf8)

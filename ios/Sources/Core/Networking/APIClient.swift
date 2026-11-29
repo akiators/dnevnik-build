@@ -1,15 +1,44 @@
 import Foundation
 
 /// Клиент API Дневник.ру. Только URLSession, без сторонних библиотек.
-/// Базовый адрес — `api.dnevnik.ru` (домен из entitlements оригинала; оригинал
-/// доставляет его через targets-конфиг и кэширует в shared keychain).
-/// Общие заголовки как в оригинале: `appVersion` + `accessToken` (Bearer).
+///
+/// Топология подтверждена живыми пробами 2026-11-29 (см. analysis/live_api_probe.md):
+/// - Авторизация по логину/паролю: `https://api.dnevnik.ru/v2/authorizations/bycredentials`
+///   (сервер сам назвал поле `userName` в ошибке 400 parameterInvalid).
+/// - Мобильная зона `https://api.dnevnik.ru/mobile/v10/...`: refresh, push, чаты,
+///   ЕСИА-регионы (200 с реальными esiaUrl), linked-users — ответы `tokenRequired`
+///   подтверждают существование маршрутов и требование Bearer.
+/// - Дневниковая группа (diary-native-widget и др.) в живых пробах не найдена ни
+///   в v2, ни в mobile/v7–v10 — её базовый адрес приходит в targets-конфиге после
+///   авторизации; база вынесена в `APIArea.diary` (одна правка после mitmproxy).
+///
 /// Токены не логируются. Аналитических запросов клиент не выполняет.
 final class APIClient {
     static let shared = APIClient()
 
-    static let apiBase = URL(string: "https://api.dnevnik.ru")!
     static let appVersion = "10.5.8"
+
+    /// Зоны API с подтверждёнными базами.
+    enum Area {
+        /// Легаси-авторизация по логину/паролю (подтверждено живой пробой).
+        case authV2
+        /// Мобильная зона v10: refresh, push, чаты, ЕСИА, мультиаккаунт (подтверждено).
+        case mobile
+        /// Дневниковая группа: база не найдена живой пробой без сессии,
+        /// приходит в targets-конфиге. По умолчанию mobile-зона.
+        case diary
+
+        var baseURL: URL {
+            switch self {
+            case .authV2:
+                return URL(string: "https://api.dnevnik.ru/v2")!
+            case .mobile, .diary:
+                // Единая база мобильной зоны; diary — до mitmproxy считаем той же,
+                // отдельная константа для быстрой правки по итогам сессии.
+                return URL(string: "https://api.dnevnik.ru/mobile/v10")!
+            }
+        }
+    }
 
     enum APIError: Error, LocalizedError {
         case badStatus(Int, Data)
@@ -32,21 +61,22 @@ final class APIClient {
         self.session = session
     }
 
-    /// Выполняет запрос. При 401 пробует обновить токен один раз и повторить.
-    func request(path: String,
+    /// Выполняет запрос к зоне API. При 401 пробует обновить токен один раз.
+    func request(area: Area = .mobile,
+                 path: String,
                  method: String = "GET",
                  query: [URLQueryItem] = [],
                  body: Data? = nil,
                  headers: [String: String] = [:],
                  authorized: Bool = true,
                  retriedAfterRefresh: Bool = false) async throws -> Data {
-        var response = try await rawRequest(path: path, method: method, query: query,
+        var response = try await rawRequest(area: area, path: path, method: method, query: query,
                                             body: body, headers: headers, authorized: authorized)
 
         if response.status == 401, authorized, !retriedAfterRefresh,
            KeychainStore.shared.get(SecureKeys.refreshToken) != nil {
             if try await AuthService.refreshTokens() {
-                response = try await rawRequest(path: path, method: method, query: query,
+                response = try await rawRequest(area: area, path: path, method: method, query: query,
                                                 body: body, headers: headers, authorized: authorized)
             }
         }
@@ -57,13 +87,14 @@ final class APIClient {
         return response.data
     }
 
-    private func rawRequest(path: String,
+    private func rawRequest(area: Area,
+                            path: String,
                             method: String,
                             query: [URLQueryItem],
                             body: Data?,
                             headers: [String: String],
                             authorized: Bool) async throws -> (status: Int, data: Data) {
-        var components = URLComponents(url: Self.apiBase.appendingPathComponent(path), resolvingAgainstBaseURL: false)!
+        var components = URLComponents(url: area.baseURL.appendingPathComponent(path), resolvingAgainstBaseURL: false)!
         if !query.isEmpty { components.queryItems = query }
 
         var request = URLRequest(url: components.url!)
@@ -88,7 +119,8 @@ final class APIClient {
     }
 
     /// POST/PUT JSON-хелпер.
-    func jsonRequest(path: String,
+    func jsonRequest(area: Area = .mobile,
+                     path: String,
                      method: String = "POST",
                      json: Encodable,
                      headers: [String: String] = [:],
@@ -96,7 +128,7 @@ final class APIClient {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         let body = try encoder.encode(AnyEncodable(json))
-        return try await request(path: path, method: method, body: body, headers: [
+        return try await request(area: area, path: path, method: method, body: body, headers: [
             "Content-Type": "application/json",
         ], authorized: authorized)
     }

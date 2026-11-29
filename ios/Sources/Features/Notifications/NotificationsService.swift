@@ -42,12 +42,14 @@ final class NotificationsService {
     }
 }
 
-/// Эндпоинты push API Дневника (зафиксированы в бинарнике оригинала).
-/// Регистрация — POST JSON с Bearer; снятие — query `?deviceToken=`.
+/// Эндпоинты push API Дневника — VERIFIED (маршруты): POST/GET на
+/// `/mobile/v10/pushNotifications/apple/register` отвечают 401 tokenRequired.
+/// settings в живой пробе не найден (404 на v7–v10) — путь уточняется mitmproxy.
 enum PushAPI {
     static func registerApple(deviceTokenHex: String) async throws {
         let body = try? JSONSerialization.data(withJSONObject: ["deviceToken": deviceTokenHex])
         _ = try await APIClient.shared.request(
+            area: .mobile,
             path: "pushNotifications/apple/register",
             method: "POST",
             body: body,
@@ -58,6 +60,7 @@ enum PushAPI {
 
     static func unregisterApple(deviceTokenHex: String) async throws {
         _ = try await APIClient.shared.request(
+            area: .mobile,
             path: "pushNotifications/apple/unregister",
             query: [URLQueryItem(name: "deviceToken", value: deviceTokenHex)],
             authorized: true
@@ -65,12 +68,14 @@ enum PushAPI {
     }
 
     /// Серверные настройки типов уведомлений.
+    /// COMPILED: маршрут не подтверждён живой пробой — сверить при mitmproxy.
     static func settings() async throws -> Data {
-        try await APIClient.shared.request(path: "pushNotifications/settings")
+        try await APIClient.shared.request(area: .mobile, path: "pushNotifications/settings")
     }
 
     static func updateSettings(_ settings: Data) async throws {
         _ = try await APIClient.shared.request(
+            area: .mobile,
             path: "pushNotifications/settings",
             method: "POST",
             body: settings,

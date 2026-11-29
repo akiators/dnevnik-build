@@ -16,22 +16,6 @@ struct LoginView: View {
     @State private var esiaRegions: [EsiaRegion] = []
     @State private var selectedRegion: EsiaRegion?
 
-    /// Регион ЕСИА (реконструкция полей, опциональны).
-    struct EsiaRegion: Codable, Identifiable, Hashable {
-        let identifier: String?
-        let name: String?
-
-        enum CodingKeys: String, CodingKey {
-            case identifier = "id"
-            case name
-        }
-
-        var id: String { identifier ?? name ?? UUID().uuidString }
-        var displayName: String { name ?? identifier ?? "—" }
-        static func == (lhs: EsiaRegion, rhs: EsiaRegion) -> Bool { lhs.id == rhs.id }
-        func hash(into hasher: inout Hasher) { hasher.combine(id) }
-    }
-
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -176,42 +160,21 @@ struct LoginView: View {
         }
     }
 
-    /// Список регионов ЕСИА (толерантно: массив {id,name} или обёртка).
+    /// Список регионов ЕСИА — VERIFIED: GET /mobile/v10/authorizations/esia/regions
+    /// возвращает реальные regionId + esiaUrl без токена.
     private func loadEsiaRegions() async {
         do {
-            let data = try await APIClient.shared.request(
-                path: "authorizations/esia/regions",
-                authorized: false
-            )
-            esiaRegions = Self.decodeRegions(from: data)
+            esiaRegions = try await AuthService.esiaRegions()
         } catch {
             esiaRegions = [] // регион не критичен — вход работает и без списка
         }
     }
 
-    static func decodeRegions(from data: Data) -> [EsiaRegion] {
-        let decoder = JSONDecoder()
-        if let direct = try? decoder.decode([EsiaRegion].self, from: data) {
-            return direct
-        }
-        if let wrapped = try? decoder.decode([String: [EsiaRegion]].self, from: data) {
-            for key in ["regions", "items", "data"] {
-                if let list = wrapped[key] { return list }
-            }
-            return wrapped.values.first ?? []
-        }
-        return []
-    }
-
-    /// ЕСИА: веб-поток Госуслуг в ASWebAuthenticationSession.
-    /// Схема коллбека — dnvdeeplink (как в оригинале); билет обменивается на токены.
+    /// ЕСИА: веб-поток Госуслуг в ASWebAuthenticationSession по реальному esiaUrl
+    /// выбранного региона (VERIFIED источник). Схема коллбека — dnvdeeplink.
     private func startEsiaLogin() {
         let callbackScheme = "dnvdeeplink"
-        var components = URLComponents(string: "https://login.dnevnik.ru/esia/authorize")!
-        if let region = selectedRegion?.identifier {
-            components.queryItems = [URLQueryItem(name: "region", value: region)]
-        }
-        let esiaURL = components.url!
+        let esiaURL = selectedRegion?.webAuthURL ?? URL(string: "https://login.dnevnik.ru/esia/authorize")!
         let session = ASWebAuthenticationSession(url: esiaURL, callbackURLScheme: callbackScheme) { callbackURL, error in
             guard let callbackURL, error == nil else {
                 Task { @MainActor in
@@ -219,17 +182,18 @@ struct LoginView: View {
                 }
                 return
             }
-            // Билет ЕСИА приходит в параметрах коллбека.
+            // Билет и пользователь ЕСИА приходят в параметрах коллбека.
             let query = URLComponents(url: callbackURL, resolvingAgainstBaseURL: false)?.queryItems
             guard let ticket = query?.first(where: { $0.name == "esiaTicket" || $0.name == "ticket" })?.value else {
                 Task { @MainActor in
-                    errorMessage = "Не получен билет ЕСИА"
+                    errorMessage = AuthServiceError.esiaTicketMissing.localizedDescription
                 }
                 return
             }
+            let esiaUser = query?.first(where: { $0.name == "user" })?.value ?? ""
             Task {
                 do {
-                    try await AuthService.loginByEsiaTicket(ticket)
+                    try await AuthService.loginByEsiaTicket(ticket: ticket, user: esiaUser)
                 } catch {
                     await MainActor.run {
                         errorMessage = error.localizedDescription
