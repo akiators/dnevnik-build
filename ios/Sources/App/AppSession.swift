@@ -10,10 +10,12 @@ final class AppSession: ObservableObject {
         case authorized
     }
 
+    static let shared = AppSession()
+
     @Published private(set) var state: State = .loading
     @Published var activeProfileId: Int?
 
-    init() {
+    private init() {
         restoreSession()
     }
 
