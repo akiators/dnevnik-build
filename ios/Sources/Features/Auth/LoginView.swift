@@ -193,7 +193,7 @@ struct LoginView: View {
             let esiaUser = query?.first(where: { $0.name == "user" })?.value ?? ""
             Task {
                 do {
-                    try await AuthService.loginByEsiaTicket(ticket: ticket, user: esiaUser)
+                    try await AuthService.loginByEsiaTicket(ticket, user: esiaUser)
                 } catch {
                     await MainActor.run {
                         errorMessage = error.localizedDescription
