@@ -299,7 +299,7 @@ final class ChatTransportService {
         guard let connection else {
             throw ChatTransportError.notConnected
         }
-        try await withCheckedThrowingContinuation { continuation in
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             connection.send(content: Data(string.utf8), completion: .contentProcessed { error in
                 if let error {
                     continuation.resume(throwing: error)
