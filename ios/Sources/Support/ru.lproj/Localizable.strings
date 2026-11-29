@@ -1,0 +1,61 @@
+/* Вкладки */
+"tab.important" = "Важное";
+"tab.diary" = "Дневник";
+"tab.marks" = "Успеваемость";
+"tab.communications" = "Общение";
+"tab.profile" = "Профиль";
+
+/* Настройки */
+"settings.title" = "Настройки";
+"settings.appearance" = "Внешний вид";
+"settings.accounts" = "Связанные аккаунты";
+"settings.notifications" = "Уведомления";
+"settings.logout" = "Выйти";
+"settings.about" = "О приложении";
+
+/* Внешний вид */
+"appearance.title" = "Внешний вид";
+"appearance.style" = "Стиль интерфейса";
+"appearance.scheme" = "Тема цвета";
+"appearance.scheme.system" = "Системная";
+"appearance.scheme.light" = "Светлая";
+"appearance.scheme.dark" = "Тёмная";
+"appearance.accent" = "Акцентный цвет";
+"appearance.blur" = "Интенсивность размытия";
+"appearance.blur.light" = "Лёгкое";
+"appearance.blur.medium" = "Среднее";
+"appearance.blur.strong" = "Сильное";
+"appearance.animation" = "Плавность";
+"appearance.animation.reduced" = "Быстрые";
+"appearance.animation.normal" = "Обычные";
+"appearance.animation.smooth" = "Плавные";
+"appearance.saved" = "Выбор сохраняется автоматически и применяется ко всем экранам приложения.";
+
+/* Дневник */
+"diary.title" = "Дневник";
+"diary.homework" = "Домашнее задание";
+"diary.lesson" = "Урок";
+
+/* Успеваемость */
+"marks.title" = "Успеваемость";
+"marks.period" = "Период";
+"marks.average" = "Средний балл";
+"marks.weighted" = "Взвешенный балл";
+
+/* Важное */
+"important.title" = "Важное";
+
+/* Общение */
+"communication.title" = "Общение";
+"communication.chats" = "Чаты";
+"communication.events" = "События";
+
+/* Профиль */
+"profile.title" = "Профиль";
+"profile.children" = "Мои дети";
+
+/* Общие */
+"common.error" = "Ошибка";
+"common.retry" = "Повторить";
+"common.cancel" = "Отмена";
+"common.done" = "Готово";

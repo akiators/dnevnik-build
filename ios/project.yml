@@ -1,0 +1,125 @@
+# XcodeGen-описание проекта Dnevnik Private.
+# Генерация: xcodegen generate (на macOS).
+# Сборка IPA: см. docs/BUILD_REPORT.md и ci/build.yml.
+
+name: DnevnikPrivate
+options:
+  bundleIdPrefix: ru.dnevnikprivate
+  deploymentTarget:
+    iOS: "16.0" # NavigationStack/toolbarBackground; iOS 15 падение поддержки — осознанное решение
+  xcodeVersion: "16.0"
+  createIntermediateGroups: true
+
+settings:
+  base:
+    SWIFT_VERSION: "5.10"
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    DEVELOPMENT_TEAM: "" # при подписи указать свой Team ID
+    CODE_SIGN_STYLE: Automatic
+
+targets:
+  DnevnikPrivate:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources
+      - path: Resources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: ru.dnevnikprivate.app
+        MARKETING_VERSION: "10.5.8"
+        CURRENT_PROJECT_VERSION: 1
+        TARGETED_DEVICE_FAMILY: "1,2"
+    info:
+      path: Support/Info.plist
+      properties:
+        CFBundleDisplayName: Дневник
+        # Общая keychain-группа расширений (Team ID подставляется при сборке).
+        DnevnikKeychainAccessGroup: "$(DEVELOPMENT_TEAM).ru.dnevnikprivate.shared"
+        # ATS: произвольные загрузки запрещены — только HTTPS.
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: false
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        # Разрешения (сформулированы без рекламных целей, IDFA не запрашивается)
+        NSCameraUsageDescription: "Приложение использует камеру, чтобы вы могли сделать фотографию для профиля, прикрепить файл с результатом ДЗ или отправить снимок в чат."
+        NSPhotoLibraryUsageDescription: "Приложение использует доступ к снимкам на устройстве, чтобы вы могли выбрать фотографию для профиля, прикрепить файл с результатом ДЗ или отправить снимок в чат."
+        NSFaceIDUsageDescription: "Для доступа к ранее сохранённым паролям."
+        NSLocationWhenInUseUsageDescription: "Включите локацию, чтобы видеть своё местоположение относительно вашего ребёнка (Локатор)."
+        UIBackgroundModes:
+          - remote-notification
+        CFBundleURLTypes:
+          - CFBundleTypeRole: Editor
+            CFBundleURLSchemes: [dnvdeeplink]
+        # Телеметрия: отсутствует по построению. PrivacyInfo задаётся ресурсом.
+    entitlements:
+      path: Support/DnevnikPrivate.entitlements
+      properties:
+        aps-environment: production
+        keychain-access-groups:
+          - "$(AppIdentifierPrefix)ru.dnevnikprivate.shared"
+        com.apple.security.application-groups:
+          - group.ru.dnevnikprivate.widgets
+        com.apple.developer.associated-domains:
+          - webcredentials:login.dnevnik.ru
+          - webcredentials:api.dnevnik.ru
+          - applinks:dnevnik.ru
+          - applinks:schools.dnevnik.ru
+          - applinks:api.dnevnik.ru
+    dependencies:
+      - target: DnevnikRichNotificationService
+        embed: true
+      - target: DnevnikWidgetExtension
+        embed: true
+
+  DnevnikRichNotificationService:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: NotificationService
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: ru.dnevnikprivate.app.rich-notifications
+    info:
+      path: Support/NotificationService-Info.plist
+      properties:
+        CFBundleDisplayName: DnevnikRichNotificationService
+        DnevnikKeychainAccessGroup: "$(DEVELOPMENT_TEAM).ru.dnevnikprivate.shared"
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.usernotifications.service
+          NSExtensionPrincipalClass: "$(PRODUCT_MODULE_NAME).NotificationService"
+    entitlements:
+      path: Support/NotificationService.entitlements
+      properties:
+        aps-environment: production
+        keychain-access-groups:
+          - "$(AppIdentifierPrefix)ru.dnevnikprivate.shared"
+
+  DnevnikWidgetExtension:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: Widget
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: ru.dnevnikprivate.app.widgets
+        SKIP_INSTALL: YES
+    info:
+      path: Support/Widget-Info.plist
+      properties:
+        CFBundleDisplayName: Дневник Виджеты
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    entitlements:
+      path: Support/Widget.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.ru.dnevnikprivate.widgets
